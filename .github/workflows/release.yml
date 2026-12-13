@@ -4,8 +4,11 @@ on:
     tags:
       - "samsung-v*"
   workflow_dispatch:
-
+permissions:
+  contents: write
 jobs:
+
+
   build-manager:
     uses: ./.github/workflows/build-manager.yml
     secrets: inherit
