@@ -5,6 +5,7 @@
 #include "linux/version.h"
 #include "klog.h" // IWYU pragma: keep
 #include "ksu.h"
+#include "compat/jailbreak.h"
 
 /*
  * Cached SID values for frequently checked contexts.
@@ -222,6 +223,7 @@ bool is_adbd(const struct cred *cred)
 void escape_to_root_for_adb_root(void)
 {
     struct cred *cred = prepare_creds();
+    int ret;
     if (!cred) {
         pr_err("Failed to prepare adbd's creds!\n");
         return;
@@ -232,5 +234,9 @@ void escape_to_root_for_adb_root(void)
         abort_creds(cred);
         return;
     }
-    commit_creds(cred);
+    ret = ksu_commit_creds(cred);
+    if (ret) {
+        pr_err("ksu_commit_creds failed for adbd: %d\n", ret);
+        abort_creds(cred);
+    }
 }
