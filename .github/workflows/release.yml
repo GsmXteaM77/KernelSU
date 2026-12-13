@@ -3,9 +3,6 @@ on:
   push:
     tags:
       - "samsung-v*"
-  workflow_dispatch:
-permissions:
-  contents: write
 jobs:
 
 
@@ -15,6 +12,8 @@ jobs:
   release:
     needs:
       - build-manager
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -67,8 +66,10 @@ jobs:
       - name: release
         uses: softprops/action-gh-release@v3
         with:
+          fail_on_unmatched_files: true
           files: |
             manager/*.apk
             lkm/lkm-*_kernelsu.ko
             ksud/ksud-*
             ksuinit/*
+            
