@@ -114,8 +114,12 @@ static struct ksu_branch_site *ksu_find_site(void *fn)
 
 static int ksu_alloc_stub_idx(void)
 {
-    if (ksu_stub_free_count > 0)
-        return ksu_stub_free[--ksu_stub_free_count];
+    /*
+     * Never reuse a stub slot: a call-through pointer published to a hook
+     * handler may still be read after unhook, and reusing the slot for a
+     * different function would resume into the wrong body (ABA).  The
+     * page holds far more stubs than there are hook sites.
+     */
     if (ksu_stub_next >= (int)(PAGE_SIZE / KSU_STUB_SIZE))
         return -1;
     return ksu_stub_next++;
@@ -123,10 +127,8 @@ static int ksu_alloc_stub_idx(void)
 
 static void ksu_release_stub_idx(int stub_idx)
 {
-    if (stub_idx < 0)
-        return;
-    if (ksu_stub_free_count < ARRAY_SIZE(ksu_stub_free))
-        ksu_stub_free[ksu_stub_free_count++] = stub_idx;
+    /* Intentionally a no-op: stub slots are never recycled, see above. */
+    (void)stub_idx;
 }
 
 static int ksu_restore_site(struct ksu_branch_site *site)
@@ -356,13 +358,12 @@ void ksu_rkp_branch_exit(void)
         ksu_site_count--;
     }
 
-    if (ksu_stub_page) {
-        set_memory_nx((unsigned long)ksu_stub_page, 1);
-        ksu_exec_free(ksu_stub_page);
-        ksu_stub_page = NULL;
-        ksu_stub_next = 0;
-        ksu_stub_free_count = 0;
-    }
+    /*
+     * Deliberately leak the stub page: a thread may still be executing
+     * through a call-through stub, and freeing the page would turn that
+     * into execution of freed memory.  One page per module load is the
+     * safer trade.
+     */
     mutex_unlock(&ksu_site_lock);
 }
 

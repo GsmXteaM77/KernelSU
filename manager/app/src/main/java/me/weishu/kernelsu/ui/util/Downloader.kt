@@ -53,7 +53,7 @@ internal suspend fun isDownloadAvailable(uri: Uri): Boolean = withContext(Dispat
 }
 
 suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
-    val url = "https://api.github.com/repos/diabl0w/KernelSU/releases/latest"
+    val url = "https://api.github.com/repos/GsmXteaM77/KernelSU/releases/latest"
     val request = Request.Builder().url(url).build()
     val json = ksuApp.updateHttpClient.newCall(request).readJson(timeoutMillis = 5_000)
     val changelog = json.optString("body")
@@ -61,6 +61,7 @@ suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
     val assets = json.getJSONArray("assets")
     val versionPattern = Regex("v(.+?)_(\\d+)-")
     val releasePattern = Regex("""_(\d+)-release\.apk$""")
+    var best: LatestVersionInfo? = null
     for (i in 0 until assets.length()) {
         val asset = assets.getJSONObject(i)
         val name = asset.getString("name")
@@ -69,13 +70,15 @@ suspend fun checkNewVersion(): LatestVersionInfo = runCatching {
         val versionCode = versionPattern.find(name)?.groupValues?.get(2)?.toIntOrNull()
             ?: releasePattern.find(name)?.groupValues?.get(1)?.toIntOrNull()
             ?: continue
-        return@runCatching LatestVersionInfo(
-            versionCode = versionCode,
-            downloadUrl = asset.getString("browser_download_url"),
-            changelog = changelog,
-        )
+        if (best == null || versionCode > best.versionCode) {
+            best = LatestVersionInfo(
+                versionCode = versionCode,
+                downloadUrl = asset.getString("browser_download_url"),
+                changelog = changelog,
+            )
+        }
     }
-    LatestVersionInfo()
+    best ?: LatestVersionInfo()
 }.getOrElse {
     if (it is CancellationException) throw it
     LatestVersionInfo()

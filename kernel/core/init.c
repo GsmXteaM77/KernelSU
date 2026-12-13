@@ -145,7 +145,9 @@ int __init kernelsu_init(void)
 
     ret = ksu_selinux_inode_init();
     if (ret) {
-        ksu_put_cred(ksu_cred);
+        /* ksu_cred is a fresh RW cred from prepare_creds(), never
+         * installed, so it must not go through the KDP put path. */
+        abort_creds(ksu_cred);
         ksu_cred = NULL;
         exit_jailbreak();
         return ret;
