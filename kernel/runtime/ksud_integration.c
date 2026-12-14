@@ -596,6 +596,8 @@ static long ksu_sys_read(const struct pt_regs *regs)
     size_t *count_ptr = (size_t *)&PT_REGS_PARM3(regs);
 
     ksu_handle_sys_read(fd, buf_ptr, count_ptr);
+    if (!orig_sys_read)
+        return -ENOSYS;
     return orig_sys_read(regs);
 }
 
@@ -617,6 +619,8 @@ static long ksu_sys_fstat(const struct pt_regs *regs)
         fput(file);
     }
 
+    if (!orig_sys_fstat)
+        return -ENOSYS;
     ret = orig_sys_fstat(regs);
 
     if (is_rc) {

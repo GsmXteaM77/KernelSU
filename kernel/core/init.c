@@ -134,7 +134,11 @@ int __init kernelsu_init(void)
     }
 
     ksu_init_symbol_resolver();
-    init_jailbreak();
+    ret = init_jailbreak();
+    if (ret) {
+        pr_err("jailbreak init failed: %d\n", ret);
+        return ret;
+    }
 
     ksu_cred = prepare_creds();
     if (!ksu_cred) {

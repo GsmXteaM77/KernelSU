@@ -8,12 +8,22 @@
 
 DEFINE_STATIC_KEY_FALSE(ksu_rkp_key);
 
-void rkp_jb_init(void)
+int rkp_jb_init(void)
 {
-    if (find_kernel_symbol_exact("rkp_started")) {
-        static_branch_enable(&ksu_rkp_key);
-        pr_info("Samsung RKP detected\n");
+    unsigned long addr = find_kernel_symbol_exact("rkp_started");
+
+    if (!addr)
+        return 0;
+    /* rkp_started is a Samsung int flag: symbol present but zero means
+     * RKP exists in the image yet never started, so branch patching is
+     * neither needed nor safe to assume. */
+    if (!*(int *)addr) {
+        pr_warn("ksu: rkp_started present but RKP not started\n");
+        return 0;
     }
+    static_branch_enable(&ksu_rkp_key);
+    pr_info("Samsung RKP detected\n");
+    return 0;
 }
 
 #ifdef __aarch64__
@@ -35,8 +45,10 @@ void rkp_jb_init(void)
 #include "hook/patch_memory.h"
 
 struct ksu_branch_site {
-    void *fn_addr;
-    void *hook_fn;
+    void *fn_addr; /* real function entry that was patched */
+    void *jt_addr; /* .cfi_jt jump-table entry aliasing fn_addr, or NULL */
+    void *hook_fn; /* sole owner handler; a second owner is rejected */
+    int refcount;
     u32 insn_at_patch; /* insn at fn+preamble_skip*4, overwritten with B new_fn */
     u32 insn_at_pac; /* PAC signing insn in the preamble; 0 if none */
     int stub_idx;
@@ -58,8 +70,6 @@ static int ksu_site_count;
 static DEFINE_MUTEX(ksu_site_lock);
 static void *ksu_stub_page;
 static int ksu_stub_next;
-static int ksu_stub_free[KSU_MAX_BRANCH_SITES];
-static int ksu_stub_free_count;
 
 static u32 ksu_encode_b(void *from, void *to)
 {
@@ -107,7 +117,7 @@ static struct ksu_branch_site *ksu_find_site(void *fn)
     int i;
 
     for (i = 0; i < ksu_site_count; i++)
-        if (ksu_sites[i].fn_addr == fn)
+        if (ksu_sites[i].fn_addr == fn || ksu_sites[i].jt_addr == fn)
             return &ksu_sites[i];
     return NULL;
 }
@@ -150,6 +160,25 @@ static int ksu_restore_site(struct ksu_branch_site *site)
     return aarch64_insn_patch_text(&patch_addr, &site->insn_at_patch, 1);
 }
 
+/*
+ * On pre-KCFI kernels (5.10/5.15) symbol resolution prefers the .cfi_jt
+ * jump-table entry, whose first instruction is an unconditional B to the
+ * real function.  Branch-patching the jump table itself is rejected as
+ * PC-relative, so resolve through it and patch the real entry instead;
+ * indirect callers still arrive via the jump table.  Returns the real
+ * entry, or fn unchanged when fn does not start with B.
+ */
+static void *ksu_resolve_cfi_jt(void *fn)
+{
+    u32 insn = *(u32 *)fn;
+    s64 imm26;
+
+    if ((insn & 0xFC000000u) != 0x14000000u) /* B, not BL */
+        return fn;
+    imm26 = (s32)((insn & 0x03FFFFFFu) << 6) >> 6;
+    return (u8 *)fn + imm26 * 4;
+}
+
 int ksu_rkp_branch_patch(void *dst, void *src)
 {
     void *current_fn, *new_fn;
@@ -173,8 +202,14 @@ int ksu_rkp_branch_patch(void *dst, void *src)
 
     site = ksu_find_site(current_fn);
     if (site) {
-        if (new_fn == current_fn) {
+        if (new_fn == site->fn_addr || new_fn == site->jt_addr) {
             int stub_idx = site->stub_idx;
+
+            if (--site->refcount > 0) {
+                pr_info("ksu: branch site at %pS still held (refcount %d)\n", site->fn_addr, site->refcount);
+                mutex_unlock(&ksu_site_lock);
+                return 0;
+            }
 
             ret = ksu_restore_site(site);
             if (ret) {
@@ -190,35 +225,49 @@ int ksu_rkp_branch_patch(void *dst, void *src)
         }
 
         if (new_fn == site->hook_fn) {
+            site->refcount++;
             mutex_unlock(&ksu_site_lock);
             return 0;
         }
 
         /*
-         * Retarget the existing branch in place.  Restoring and then
-         * reinstalling would briefly unhook the function and could leave it
-         * unhooked if the second install failed.
+         * A different handler for an already-hooked function is a second
+         * owner: silently retargeting would steal the first owner's hook
+         * and its later restore would unhook this one.  Reject loudly.
          */
-        void *patch_addr = (u8 *)current_fn + site->preamble_skip * 4;
-
-        branch_b = ksu_encode_b(patch_addr, new_fn);
-        if (!branch_b) {
-            mutex_unlock(&ksu_site_lock);
-            pr_err("ksu: %pS: branch to %pS out of ±128MB range\n", patch_addr, new_fn);
-            return -ERANGE;
-        }
-        ret = aarch64_insn_patch_text(&patch_addr, &branch_b, 1);
-        if (!ret) {
-            site->hook_fn = new_fn;
-            pr_info("ksu: branch site retargeted: %pS → %pS\n", current_fn, new_fn);
-        }
+        pr_err("ksu: %pS already hooked by %pS, refusing second hook %pS\n", site->fn_addr, site->hook_fn,
+               new_fn);
         mutex_unlock(&ksu_site_lock);
-        return ret;
+        return -EBUSY;
     }
 
     if (current_fn == new_fn) {
         mutex_unlock(&ksu_site_lock);
         return 0;
+    }
+
+    /* Patch the real entry behind a .cfi_jt jump table, keep the alias
+     * so stub lookup and restore by jump-table address still work. */
+    void *jt_addr = NULL;
+    void *real_fn = ksu_resolve_cfi_jt(current_fn);
+
+    if (real_fn != current_fn) {
+        jt_addr = current_fn;
+        current_fn = real_fn;
+        pr_info("ksu: resolved .cfi_jt %pS -> %pS\n", jt_addr, current_fn);
+        site = ksu_find_site(current_fn);
+        if (site) {
+            /* Real entry already hooked via another alias. */
+            if (new_fn == site->hook_fn) {
+                site->refcount++;
+                mutex_unlock(&ksu_site_lock);
+                return 0;
+            }
+            pr_err("ksu: %pS already hooked by %pS, refusing second hook %pS\n", site->fn_addr, site->hook_fn,
+                   new_fn);
+            mutex_unlock(&ksu_site_lock);
+            return -EBUSY;
+        }
     }
 
     if (ksu_site_count >= KSU_MAX_BRANCH_SITES) {
@@ -329,7 +378,9 @@ int ksu_rkp_branch_patch(void *dst, void *src)
 
     ksu_sites[ksu_site_count++] = (struct ksu_branch_site){
         .fn_addr = current_fn,
+        .jt_addr = jt_addr,
         .hook_fn = new_fn,
+        .refcount = 1,
         .insn_at_patch = insn_at_patch,
         .insn_at_pac = insn_at_pac,
         .stub_idx = stub_idx,
