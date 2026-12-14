@@ -62,8 +62,13 @@ static void __nocfi kdp_commit_worker(struct work_struct *work)
     struct cred *ro_cred;
     bool user_changed;
 
+    /* Serialize the cred check/install against commit_creds() and exec
+     * cred installs on the target. prepare_ro_creds() may allocate, so it
+     * runs outside task_lock; the cred is re-checked after re-acquiring. */
+    task_lock(cw->target);
     target_cred = rcu_access_pointer(cw->target->cred);
     target_real_cred = rcu_access_pointer(cw->target->real_cred);
+    task_unlock(cw->target);
     if (target_cred != old_cred || target_real_cred != old_cred) {
         cw->result = -EBUSY;
         goto out;
@@ -72,6 +77,16 @@ static void __nocfi kdp_commit_worker(struct work_struct *work)
     ro_cred = prepare_ro_creds_fn(cw->rw_cred, KDP_COPY_CREDS, (u64)cw->target);
     if (!ro_cred) {
         cw->result = -EIO;
+        goto out;
+    }
+
+    task_lock(cw->target);
+    target_cred = rcu_access_pointer(cw->target->cred);
+    target_real_cred = rcu_access_pointer(cw->target->real_cred);
+    if (target_cred != old_cred || target_real_cred != old_cred) {
+        task_unlock(cw->target);
+        abort_creds(ro_cred);
+        cw->result = -EBUSY;
         goto out;
     }
 
@@ -86,6 +101,7 @@ static void __nocfi kdp_commit_worker(struct work_struct *work)
 
     rcu_assign_pointer(cw->target->real_cred, ro_cred);
     rcu_assign_pointer(cw->target->cred, ro_cred);
+    task_unlock(cw->target);
     kdp_assign_pgd_fn(cw->target);
 
     if (user_changed) {
