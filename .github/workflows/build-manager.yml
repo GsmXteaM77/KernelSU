@@ -255,6 +255,18 @@ jobs:
             echo "SIGN_KEY_PASSWORD=$PROD_KEY_PASSWORD" >> $GITHUB_ENV
           fi
 
+      - name: Assert signing cert matches Kbuild
+        if: github.event_name != 'pull_request'
+        env:
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          EXPECTED_HASH=$(grep -o '[0-9a-f]\{64\}' kernel/Kbuild | head -1)
+          keytool -exportcert -alias "$KEY_ALIAS" -keystore "$SIGN_KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" -file sign-cert.der
+          ACTUAL_HASH=$(sha256sum sign-cert.der | awk '{print $1}')
+          echo "expected=$EXPECTED_HASH actual=$ACTUAL_HASH"
+          test "$EXPECTED_HASH" = "$ACTUAL_HASH"
+
       - name: Repack and resign
         if: ${{ github.event_name == 'pull_request' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) || github.ref_type == 'tag' }}
         run: |
