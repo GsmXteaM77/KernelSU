@@ -5,6 +5,7 @@
 #include <linux/kallsyms.h>
 #include <linux/mutex.h>
 #include <asm/cacheflush.h>
+#include "compat/jailbreak.h"
 #include "infra/symbol_resolver.h"
 #include "../patch_memory.h"
 #include "arch.h"
@@ -60,8 +61,6 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
     mutex_lock(&hooked_entries_lock);
 
     syscall_fn_t orig = READ_ONCE(ksu_syscall_table[nr]);
-    if (old)
-        *old = orig;
 
     // Record for later restoration
     int i;
@@ -82,7 +81,35 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
         }
     }
 
-    patch_syscall_table(nr, fn);
+    if (patch_syscall_table(nr, fn)) {
+        if (old)
+            *old = NULL;
+        mutex_unlock(&hooked_entries_lock);
+        return;
+    }
+
+    if (old) {
+        *old = orig;
+        if (static_branch_unlikely(&ksu_rkp_key)) {
+            /*
+             * Under Samsung RKP the table slot is not rewritten; the
+             * original entry itself is branch-patched to fn.  Handing
+             * back orig would make the handler call itself recursively
+             * (read/fstat in built-in/init_boot mode), so the caller
+             * must call the original through the call-through stub.
+             */
+            syscall_fn_t stub = (syscall_fn_t)ksu_rkp_get_stub(orig);
+
+            if (!stub) {
+                pr_err("syscall %d: no RKP call-through stub, rolling back hook\n", nr);
+                patch_syscall_table(nr, orig);
+                *old = NULL;
+                mutex_unlock(&hooked_entries_lock);
+                return;
+            }
+            *old = stub;
+        }
+    }
 
     mutex_unlock(&hooked_entries_lock);
 }

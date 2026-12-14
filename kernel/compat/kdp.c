@@ -153,31 +153,47 @@ int ksu_commit_creds(struct cred *cred)
     return cw.result;
 }
 
-void kdp_jb_init(void)
+int kdp_jb_init(void)
 {
+    int core_found = 0;
+
     prepare_ro_creds_fn = (prepare_ro_creds_t)ksu_resolve_symbol_for_functable_hook("prepare_ro_creds");
     kdp_assign_pgd_fn = (kdp_assign_pgd_t)ksu_resolve_symbol_for_functable_hook("kdp_assign_pgd");
-    if (!prepare_ro_creds_fn || !kdp_assign_pgd_fn)
-        return;
+    core_found += !!prepare_ro_creds_fn + !!kdp_assign_pgd_fn;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
     kdp_usecount_sub_and_test_fn =
         (kdp_usecount_sub_and_test_t)ksu_resolve_symbol_for_functable_hook("kdp_usecount_sub_and_test");
-    if (!kdp_usecount_sub_and_test_fn)
-        return;
+    core_found += !!kdp_usecount_sub_and_test_fn;
 #else
     kdp_usecount_dec_and_test_fn =
         (kdp_usecount_dec_and_test_t)ksu_resolve_symbol_for_functable_hook("kdp_usecount_dec_and_test");
-    if (!kdp_usecount_dec_and_test_fn)
-        return;
+    core_found += !!kdp_usecount_dec_and_test_fn;
 #endif
+    if (!core_found)
+        return 0; /* no Samsung KDP on this kernel */
+    if (core_found != 3) {
+        /* Partial KDP: falling back to plain commit_creds() on a KDP
+         * kernel is unsafe, so fail loudly instead of silently. */
+        pr_err("ksu: partial Samsung KDP: prepare_ro_creds=%p kdp_assign_pgd=%p usecount=%p\n",
+               prepare_ro_creds_fn, kdp_assign_pgd_fn,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+               kdp_usecount_sub_and_test_fn);
+#else
+               kdp_usecount_dec_and_test_fn);
+#endif
+        return -ENODEV;
+    }
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
     inc_rlimit_ucounts_fn = (inc_rlimit_ucounts_t)ksu_resolve_symbol_for_functable_hook("inc_rlimit_ucounts");
     dec_rlimit_ucounts_fn = (dec_rlimit_ucounts_t)ksu_resolve_symbol_for_functable_hook("dec_rlimit_ucounts");
-    if (!inc_rlimit_ucounts_fn || !dec_rlimit_ucounts_fn)
-        return;
+    if (!inc_rlimit_ucounts_fn || !dec_rlimit_ucounts_fn) {
+        pr_err("ksu: Samsung KDP present but ucounts helpers missing\n");
+        return -ENODEV;
+    }
 #endif
     static_branch_enable(&ksu_kdp_key);
     pr_info("KSU: Samsung KDP detected\n");
+    return 0;
 }
 
 void kdp_jb_exit(void)
