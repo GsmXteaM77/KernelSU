@@ -360,6 +360,17 @@ int ksu_rkp_branch_patch(void *dst, void *src)
     aarch64_insn_write((u8 *)stub + 8, insn_at_patch);
     aarch64_insn_write((u8 *)stub + 12, b_resume);
 
+    /* aarch64_insn_write() flushes the icache for each word; read the stub
+     * back before publishing it so a failed write cannot leave a reachable
+     * half-written call-through. */
+    if (*(u32 *)((u8 *)stub + 4) != stub_landing_pad || *(u32 *)((u8 *)stub + 8) != insn_at_patch ||
+        *(u32 *)((u8 *)stub + 12) != b_resume) {
+        ksu_release_stub_idx(stub_idx);
+        mutex_unlock(&ksu_site_lock);
+        pr_err("ksu: stub readback mismatch for %pS\n", current_fn);
+        return -EIO;
+    }
+
     /* Commit the PAC replacement and fn+preamble_skip (B new_fn) in a
      * single stop_machine so no CPU ever sees a partial state. */
     if (insn_at_pac) {
