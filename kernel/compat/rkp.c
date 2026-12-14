@@ -396,16 +396,18 @@ int ksu_rkp_branch_patch(void *dst, void *src)
 void ksu_rkp_branch_exit(void)
 {
     mutex_lock(&ksu_site_lock);
-    while (ksu_site_count > 0) {
-        struct ksu_branch_site *site = &ksu_sites[ksu_site_count - 1];
+    /* Restore every site we can; a single failure must not leave the
+     * remaining hooks installed.  Failed sites stay in the table. */
+    for (int i = ksu_site_count - 1; i >= 0; i--) {
+        struct ksu_branch_site *site = &ksu_sites[i];
         int ret = ksu_restore_site(site);
 
         if (ret) {
             pr_err("ksu: branch site restore failed at %pS: %d; keeping stub page\n", site->fn_addr, ret);
-            mutex_unlock(&ksu_site_lock);
-            return;
+            continue;
         }
         ksu_release_stub_idx(site->stub_idx);
+        ksu_sites[i] = ksu_sites[ksu_site_count - 1];
         ksu_site_count--;
     }
 
