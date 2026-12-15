@@ -190,8 +190,8 @@ int kdp_jb_init(void)
     if (core_found != 3) {
         /* Partial KDP: falling back to plain commit_creds() on a KDP
          * kernel is unsafe, so fail loudly instead of silently. */
-        pr_err("ksu: partial Samsung KDP: prepare_ro_creds=%p kdp_assign_pgd=%p usecount=%p\n",
-               prepare_ro_creds_fn, kdp_assign_pgd_fn,
+        pr_err("ksu: partial Samsung KDP: prepare_ro_creds=%p kdp_assign_pgd=%p usecount=%p\n", prepare_ro_creds_fn,
+               kdp_assign_pgd_fn,
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
                kdp_usecount_sub_and_test_fn);
 #else

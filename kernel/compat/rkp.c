@@ -235,8 +235,7 @@ int ksu_rkp_branch_patch(void *dst, void *src)
          * owner: silently retargeting would steal the first owner's hook
          * and its later restore would unhook this one.  Reject loudly.
          */
-        pr_err("ksu: %pS already hooked by %pS, refusing second hook %pS\n", site->fn_addr, site->hook_fn,
-               new_fn);
+        pr_err("ksu: %pS already hooked by %pS, refusing second hook %pS\n", site->fn_addr, site->hook_fn, new_fn);
         mutex_unlock(&ksu_site_lock);
         return -EBUSY;
     }
@@ -263,8 +262,7 @@ int ksu_rkp_branch_patch(void *dst, void *src)
                 mutex_unlock(&ksu_site_lock);
                 return 0;
             }
-            pr_err("ksu: %pS already hooked by %pS, refusing second hook %pS\n", site->fn_addr, site->hook_fn,
-                   new_fn);
+            pr_err("ksu: %pS already hooked by %pS, refusing second hook %pS\n", site->fn_addr, site->hook_fn, new_fn);
             mutex_unlock(&ksu_site_lock);
             return -EBUSY;
         }
