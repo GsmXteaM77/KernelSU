@@ -166,6 +166,10 @@ pub fn soft_reboot() -> Result<()> {
     })?;
 
     info!("emulating soft_reboot!");
+    // Let module scripts distinguish a soft-reboot replay from a cold
+    // boot so they can clean up stale state of their own (e.g. a daemon
+    // exit marker left by the teardown stage below).
+    unsafe { std::env::set_var("KSU_EMULATED_SOFT_REBOOT", "1") };
     if let Err(e) = reset_boot_completed() {
         warn!("reset boot completed failed: {e}");
     }
@@ -194,7 +198,7 @@ pub fn soft_reboot() -> Result<()> {
     }
 
     info!("stop");
-    let status = Command::new("stop").status().context("stop failed")?;
+    let status = Command::new("/system/bin/stop").status().context("stop failed")?;
     if !status.success() {
         warn!("stop exited with status: {status}");
     }
@@ -206,13 +210,27 @@ pub fn soft_reboot() -> Result<()> {
     }
     terminate_waitsys(&mut waitsys);
 
+    // Second teardown pass: emulated-soft-reboot scripts may only signal
+    // their daemons to exit. Userspace is stopped now, so re-running the
+    // stage gives those daemons a chance to actually terminate before
+    // post-fs-data replays their startup scripts. Idempotent teardown
+    // scripts are safe to run twice.
+    run_stage(
+        "emulated-soft-reboot",
+        ScriptWait::Until(Instant::now() + defs::EMULATED_SOFT_REBOOT_TIMEOUT),
+    );
+
     info!("post-fs-data");
-    on_post_fs_data()?;
+    let post_fs_data = on_post_fs_data();
+    // Userspace must come back even if post-fs-data failed; returning
+    // here would leave the device stuck on the boot logo.
     info!("start");
-    let status = Command::new("start").status().context("start failed")?;
-    if !status.success() {
-        warn!("start exited with status: {status}");
+    match Command::new("/system/bin/start").status() {
+        Ok(status) if !status.success() => warn!("start exited with status: {status}"),
+        Err(error) => warn!("start failed: {error:#}"),
+        _ => {}
     }
+    post_fs_data?;
     info!("services");
     on_services();
     if let Err(e) = wait_for_boot_completed() {
