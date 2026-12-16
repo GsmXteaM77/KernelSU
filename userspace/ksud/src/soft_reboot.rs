@@ -198,7 +198,9 @@ pub fn soft_reboot() -> Result<()> {
     }
 
     info!("stop");
-    let status = Command::new("/system/bin/stop").status().context("stop failed")?;
+    let status = Command::new("/system/bin/stop")
+        .status()
+        .context("stop failed")?;
     if !status.success() {
         warn!("stop exited with status: {status}");
     }
