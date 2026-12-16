@@ -256,8 +256,12 @@ void __exit kernelsu_exit(void)
     ksu_feature_exit();
     ksu_module_blacklist_exit();
 
-    exit_jailbreak();
+    /* Drop ksu_cred while the KDP helpers are still installed;
+     * exit_jailbreak() tears down the jailbreak/KDP machinery that
+     * ksu_put_cred() relies on for RO creds. */
     ksu_put_cred(ksu_cred);
+    ksu_cred = NULL;
+    exit_jailbreak();
 }
 
 #if NEED_OWN_STACKPROTECTOR
