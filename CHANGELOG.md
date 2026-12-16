@@ -1,0 +1,28 @@
+# Changelog
+
+Semua perubahan penting fork Samsung ini dicatat di sini.
+
+## samsung-v2.9 — 2026-12-17
+
+### Diperbaiki
+
+- **KDP `old_cred` reference** (`kernel/compat/kdp.c`): cred lama sekarang diambil referensinya saat antre (`get_cred`) dan dilepas tepat sekali di semua jalur keluar worker, menutup celah ABA/use-after-free pada jalur su/escape di kernel KDP.
+- **Soft reboot teardown barrier** (`userspace/ksud`): stage `emulated-soft-reboot` sekarang dijalankan dua kali — sebelum `stop` dan sekali lagi setelah userspace berhenti, sebelum `post-fs-data` — supaya daemon modul (mis. monitor Zygisk Next) benar-benar mati sebelum daemon baru start. Ini memperbaiki Zygisk Next "User requested to exit" setelah soft reboot.
+- Timeout stage `emulated-soft-reboot` dinaikkan 5 detik → 30 detik.
+- Soft reboot mengekspor `KSU_EMULATED_SOFT_REBOOT=1` ke script modul.
+- `stop`/`start` memakai path absolut `/system/bin/stop` dan `/system/bin/start`.
+- `start` selalu dicoba walaupun `post-fs-data` gagal, jadi userspace tidak tertinggal dalam keadaan berhenti.
+
+### Diuji
+
+- CI hijau 17/17 (clippy, rustfmt, clang-format, build ksud/Manager, LKM semua target termasuk android16-6.12).
+- Uji perangkat Samsung SM-X115 (Android 16, late-load DirtyFrag): ksud 32801, soft reboot dari Manager normal, Zygisk Next hidup sendiri tanpa perbaikan manual, WiFi normal, YouTube Morphe normal.
+
+### Catatan
+
+- Refactor upstream tiann `6f02d301` (Separate KSU marks from TIF_SYSCALL_TRACEPOINT) sengaja belum diambil; akan jadi commit terpisah dengan uji perangkat sendiri.
+- Soft reboot kedua dalam satu sesi root masih bisa mentok logo/blank dan memaksa boot normal (root hilang). Lakukan satu soft reboot per sesi; tunggu 5 menit sebelum menyimpulkan bootloop.
+
+## samsung-v2.8
+
+Rilis sebelumnya; lihat riwayat commit dan tag untuk detailnya.

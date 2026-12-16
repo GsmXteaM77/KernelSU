@@ -121,6 +121,10 @@ static void __nocfi kdp_commit_worker(struct work_struct *work)
     pr_info("KSU: KDP cred install pid=%d uid=%u euid=%u\n", task_pid_nr(cw->target), __kuid_val(ro_cred->uid),
             __kuid_val(ro_cred->euid));
 out:
+    /* Drop the queue-time reference taken in ksu_commit_creds(). The two
+     * puts on the success path above drop the replaced cred/real_cred
+     * references; this one only balances get_cred(). */
+    ksu_put_cred(old_cred);
     complete(&cw->completion);
 }
 
@@ -153,13 +157,17 @@ int ksu_commit_creds(struct cred *cred)
     INIT_WORK(&cw.work, kdp_commit_worker);
     init_completion(&cw.completion);
     cw.target = current;
-    cw.old_cred = current_real_cred();
+    /* Hold a reference so old_cred cannot be freed and reallocated (ABA)
+     * between queueing and the worker's pointer comparisons. Released by
+     * the worker on every exit path. */
+    cw.old_cred = get_cred(current_real_cred());
     cw.rw_cred = cred;
     cw.result = -EIO;
 
     get_task_struct(cw.target);
     queued = schedule_work(&cw.work);
     if (!queued) {
+        ksu_put_cred(cw.old_cred);
         put_task_struct(cw.target);
         return -EBUSY;
     }
