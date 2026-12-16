@@ -2,6 +2,18 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+## Belum rilis
+
+### Diperbaiki
+
+- **KDP `assign_pgd` di bawah `task_lock`** (`kernel/compat/kdp.c`): penggantian page table kini terserialisasi dengan instalasi cred, sehingga tidak ada celah pasangan cred/pgd dari dua generasi berbeda.
+- **Urutan exit `ksu_cred`** (`kernel/core/init.c`): cred dilepas sebelum `exit_jailbreak()` mematikan jalur KDP, sehingga pelepasannya memakai jalur KDP yang benar untuk cred read-only.
+
+### Diuji
+
+- CI hijau 15/15 termasuk LKM android16-6.12 dan Build Manager.
+- Uji perangkat Samsung SM-X115 (PR Manager 32805): aman, semua bagus.
+
 ## samsung-v2.9 — 2026-12-17
 
 ### Diperbaiki

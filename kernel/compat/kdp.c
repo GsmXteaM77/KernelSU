@@ -101,8 +101,11 @@ static void __nocfi kdp_commit_worker(struct work_struct *work)
 
     rcu_assign_pointer(cw->target->real_cred, ro_cred);
     rcu_assign_pointer(cw->target->cred, ro_cred);
-    task_unlock(cw->target);
+    /* assign_pgd must run under task_lock, serialized with the cred
+     * install above, so the page table never observes a cred/pgd
+     * pair from two different generations. */
     kdp_assign_pgd_fn(cw->target);
+    task_unlock(cw->target);
 
     if (user_changed) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
