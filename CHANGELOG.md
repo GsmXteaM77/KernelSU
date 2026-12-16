@@ -2,7 +2,7 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
-## Belum rilis
+## samsung-v2.10 — 2026-12-17
 
 ### Diperbaiki
 
@@ -13,6 +13,10 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 - CI hijau 15/15 termasuk LKM android16-6.12 dan Build Manager.
 - Uji perangkat Samsung SM-X115 (PR Manager 32805): aman, semua bagus.
+
+### Diubah
+
+- **Refactor upstream `6f02d301`** (tiann #4099): tanda KSU dipisahkan dari `TIF_SYSCALL_TRACEPOINT`. Konflik `tp_marker.c` mempertahankan `ksu_put_cred()` jalur KDP Samsung. Uji perangkat PR Manager 32808: aman semua (late-load, su, umount, Zygisk Next, Wi-Fi, Morphe, satu soft reboot).
 
 ## samsung-v2.9 — 2026-12-17
 
