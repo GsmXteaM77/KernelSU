@@ -2,6 +2,19 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+## samsung-v2.11 — 2026-12-17
+
+### Diperbaiki
+
+- **Pin modul selama branch site RKP hidup** (`kernel/compat/rkp.c`, PR #10): tiap branch site yang terpasang memegang referensi modul dan baru melepasnya setelah restore berhasil, sehingga restore yang gagal tidak lagi meninggalkan branch ke teks modul yang sudah dibebaskan. `selinux_hide` kini mempertahankan pointer `orig_*` saat restore gagal supaya unhook bisa dicoba lagi.
+- **Late-load idempotent per boot** (`userspace/ksud`, PR #11): late-load yang sudah selesai di boot yang sama di-skip total (marker `/data/adb/ksu/.late_load_done` berisi boot id), tidak lagi me-replay stage script dan mount metamodule. Marker hilang/basi tetap menjalankan stage sebagai jalur pemulihan.
+- **Snapshot SELinux status memakai nilai capture asli** (`kernel/feature/selinux_hide.c`, PR #12): nilai `sequence`/`policyload` tidak lagi dipaksa 4/1; capture yang konsisten disajikan apa adanya, nilai paksa lama hanya fallback untuk capture tidak konsisten (mis. permissive).
+
+### Diuji
+
+- CI hijau di ketiga PR (15/15, 16/16, 15/15) termasuk LKM android16-6.12 dan Build Manager.
+- Uji perangkat Samsung SM-X115: PR Manager 32812, 32816, dan 32819 lolos (late-load, root, modul, satu soft reboot, Zygisk Next, Wi-Fi, Morphe). Late-load kedua terbukti langsung selesai tanpa replay. SELinux hide terverifikasi: aplikasi melihat sequence=4/policyload=1/enforcing=1, status asli kernel sequence=14/policyload=6/enforcing=1.
+
 ## samsung-v2.10 — 2026-12-17
 
 ### Diperbaiki
