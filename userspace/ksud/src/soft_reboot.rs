@@ -224,7 +224,7 @@ pub fn soft_reboot() -> Result<()> {
     // stopping userspace anyway races post-fs-data against services that
     // are still stopping. Nothing has been stopped yet, so aborting here
     // is safe; aborting after `stop` would risk a stuck boot logo.
-    let mut waitsys = match Waitsys::spawn() {
+    let waitsys = match Waitsys::spawn() {
         Ok(waitsys) => waitsys,
         Err(error) => {
             error!("failed to start waitsys, aborting soft reboot before stop: {error:#}");

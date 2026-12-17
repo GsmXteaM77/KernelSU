@@ -86,7 +86,7 @@ pub fn ensure_dir_exists<T: AsRef<Path>>(dir: T) -> Result<()> {
 
 fn sync_parent_dir(path: &Path) {
     if let Some(parent) = path.parent()
-        && let Ok(dir) = File::open(parent)
+        && let std::result::Result::Ok(dir) = File::open(parent)
     {
         let _ = dir.sync_all();
     }
