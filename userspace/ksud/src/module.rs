@@ -657,13 +657,15 @@ pub fn handle_updated_modules() -> Result<()> {
 
         if let Some(name) = updated_module.file_name() {
             let module_dir = modules_root.join(name);
-            let mut disabled = false;
-            let mut removed = false;
-            if module_dir.exists() {
-                // If the old module is disabled, we need to also disable the new one
-                disabled = module_dir.join(defs::DISABLE_FILE_NAME).exists();
-                removed = module_dir.join(defs::REMOVE_FILE_NAME).exists();
-            }
+            // If the old module is disabled, we need to also disable the new one
+            let (disabled, removed) = if module_dir.exists() {
+                (
+                    module_dir.join(defs::DISABLE_FILE_NAME).exists(),
+                    module_dir.join(defs::REMOVE_FILE_NAME).exists(),
+                )
+            } else {
+                (false, false)
+            };
             // Create the flags in the staged dir before the swap, so a
             // crash cannot resurrect a module that was meant to be
             // disabled or removed in an enabled state.
