@@ -29,6 +29,7 @@ int rkp_jb_init(void)
 #ifdef __aarch64__
 
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/moduleloader.h>
 #include <linux/mutex.h>
 #include <linux/version.h>
@@ -219,6 +220,7 @@ int ksu_rkp_branch_patch(void *dst, void *src)
             }
             *site = ksu_sites[--ksu_site_count];
             ksu_release_stub_idx(stub_idx);
+            module_put(THIS_MODULE);
             pr_info("ksu: branch site removed at %pS\n", current_fn);
             mutex_unlock(&ksu_site_lock);
             return 0;
@@ -385,6 +387,14 @@ int ksu_rkp_branch_patch(void *dst, void *src)
         return ret;
     }
 
+    /*
+     * Pin the module while a branch site points into its text.  The
+     * reference is dropped only after a successful restore, so a failed
+     * restore can never leave a live branch into freed module text;
+     * instead the module simply stays loaded.  THIS_MODULE is NULL for
+     * built-in builds, where both calls are no-ops.
+     */
+    __module_get(THIS_MODULE);
     ksu_sites[ksu_site_count++] = (struct ksu_branch_site){
         .fn_addr = current_fn,
         .jt_addr = jt_addr,
@@ -406,7 +416,9 @@ void ksu_rkp_branch_exit(void)
 {
     mutex_lock(&ksu_site_lock);
     /* Restore every site we can; a single failure must not leave the
-     * remaining hooks installed.  Failed sites stay in the table. */
+     * remaining hooks installed.  Failed sites stay in the table and
+     * keep their module reference, so the module cannot be unloaded
+     * while a branch still targets its text. */
     for (int i = ksu_site_count - 1; i >= 0; i--) {
         struct ksu_branch_site *site = &ksu_sites[i];
         int ret = ksu_restore_site(site);
@@ -418,6 +430,7 @@ void ksu_rkp_branch_exit(void)
         ksu_release_stub_idx(site->stub_idx);
         ksu_sites[i] = ksu_sites[ksu_site_count - 1];
         ksu_site_count--;
+        module_put(THIS_MODULE);
     }
 
     /*

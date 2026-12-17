@@ -662,28 +662,33 @@ static void ksu_selinux_hide_unhook()
 {
     int ret;
 
+    /* Keep orig_* on restore failure so a later unhook can retry;
+     * clearing them would strand the hook with no way back. */
     ksu_lsm_unhook(&selinux_inode_setxattr_hook);
     if (orig_context_write) {
         ret =
             ksu_patch_text(context_write, &orig_context_write, sizeof(orig_context_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
-        orig_context_write = NULL;
         if (ret) {
             pr_err("selinux_hide: exit: patch_text context_write err: %d\n", ret);
+        } else {
+            orig_context_write = NULL;
         }
     }
     if (orig_access_write) {
         ret = ksu_patch_text(access_write, &orig_access_write, sizeof(orig_access_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
-        orig_access_write = NULL;
         if (ret) {
             pr_err("selinux_hide: exit: patch_text access_write err: %d\n", ret);
+        } else {
+            orig_access_write = NULL;
         }
     }
     if (sel_open_handle_status_slot && orig_sel_open_handle_status) {
         ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
                              sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
-        orig_sel_open_handle_status = NULL;
         if (ret) {
             pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
+        } else {
+            orig_sel_open_handle_status = NULL;
         }
     }
     ksu_lsm_unhook(&selinux_setprocattr_hook);
