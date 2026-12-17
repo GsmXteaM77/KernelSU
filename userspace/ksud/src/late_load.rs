@@ -47,7 +47,7 @@ const STAGES_LOCK_PATH: &str = "/data/adb/ksu/.stages.lock";
 
 /// RAII guard for the shared stages lock. Dropping it closes the file,
 /// which releases the flock; process exit (including `_exit`) does too.
-pub(crate) struct StagesLock {
+pub struct StagesLock {
     _file: File,
 }
 
@@ -58,7 +58,7 @@ pub(crate) struct StagesLock {
 /// deliberately non-blocking: the second process logs and exits instead of
 /// queueing up a stale replay behind the first. Returns `Ok(None)` when
 /// another stages run already holds the lock.
-pub(crate) fn try_acquire_stages_lock(owner: &str) -> Result<Option<StagesLock>> {
+pub fn try_acquire_stages_lock(owner: &str) -> Result<Option<StagesLock>> {
     if let Some(parent) = Path::new(STAGES_LOCK_PATH).parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
@@ -203,13 +203,13 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
 
     // Critical stage failures must not be marked done: without the marker
     // a later late-load in this boot retries the stages as recovery.
-    let mut critical_failed = false;
-
     // 5. Handle module updates
-    if let Err(e) = handle_updated_modules() {
+    let mut critical_failed = if let Err(e) = handle_updated_modules() {
         warn!("handle updated modules failed: {e}");
-        critical_failed = true;
-    }
+        true
+    } else {
+        false
+    };
 
     if let Err(e) = prune_modules() {
         warn!("prune modules failed: {e}");
