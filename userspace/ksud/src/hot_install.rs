@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use log::{info, warn};
 
 use std::{
-    fs::{canonicalize, remove_dir_all, remove_file, rename},
+    fs::{canonicalize, remove_dir_all, remove_file, rename, write},
     os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -81,9 +81,33 @@ fn check(module_id: &str, is_metamodule: bool, request: &Request) -> Result<Opti
     check_run_script(&Path::new(defs::MODULE_UPDATE_DIR).join(module_id), script)
 }
 
+pub const TRASH_BOOT_ID_MARKER: &str = ".ksu_trash_boot_id";
+
+fn current_boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn stamp_trash_boot_id(dir: &Path) {
+    if let Some(boot_id) = current_boot_id()
+        && let Err(e) = write(dir.join(TRASH_BOOT_ID_MARKER), boot_id)
+    {
+        warn!("Failed to stamp trash {}: {e}", dir.display());
+    }
+}
+
+fn trash_boot_id(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(TRASH_BOOT_ID_MARKER))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// Move the live module dir out of the way. Running processes and existing mounts may still
-/// reference it, so it is only deleted on the next boot.
-fn stash(live_dir: &Path, module_id: &str) -> Result<PathBuf> {
+/// reference it, so it is only deleted on a later boot (see `clean_trash`).
+pub fn stash(live_dir: &Path, module_id: &str) -> Result<PathBuf> {
     ensure_dir_exists(defs::HOT_INSTALL_TRASH_DIR)?;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -91,6 +115,10 @@ fn stash(live_dir: &Path, module_id: &str) -> Result<PathBuf> {
     let target = Path::new(defs::HOT_INSTALL_TRASH_DIR).join(format!("{module_id}.{nanos}"));
     // Never delete the live dir here: on failure the regular update path still needs it
     rename(live_dir, &target).with_context(|| format!("Failed to move {}", live_dir.display()))?;
+    // Stamp after the rename: stamping the live dir first would pollute it
+    // if the rename then failed. A crash between rename and stamp leaves an
+    // unstamped entry, which clean_trash stamps and deletes a boot later.
+    stamp_trash_boot_id(&target);
     Ok(target)
 }
 
@@ -106,10 +134,12 @@ fn swap(module_id: &str) -> Result<()> {
 
     if let Err(e) = rename(&staged_dir, &live_dir) {
         // Put the old dir back so the regular update-on-reboot path still works
-        if let Some(old) = stashed
-            && let Err(e) = rename(&old, &live_dir)
-        {
-            warn!("Failed to restore {}: {e}", live_dir.display());
+        if let Some(old) = stashed {
+            if let Err(e) = rename(&old, &live_dir) {
+                warn!("Failed to restore {}: {e}", live_dir.display());
+            } else {
+                let _ = remove_file(live_dir.join(TRASH_BOOT_ID_MARKER));
+            }
         }
         return Err(e).with_context(|| format!("Failed to move {}", staged_dir.display()));
     }
@@ -184,35 +214,75 @@ pub fn apply(module_id: &str, is_metamodule: bool, request: &Request) -> bool {
     true
 }
 
-/// Drop module dirs replaced by hot installs during the previous boot. The trash is renamed
-/// first and deleted in the background so a large one does not hold up boot.
+/// Drop module dirs replaced during a previous boot.
+///
+/// `clean_trash` also runs when post-fs-data is replayed by an emulated
+/// soft-reboot in the same boot, so entries are only deleted when their
+/// boot-id stamp proves they were stashed in a different boot: processes
+/// and mounts from this boot may still reference a same-boot entry.
+/// Unstamped entries (stashed by an older ksud, or a crash between rename
+/// and stamp) are stamped with the current boot id instead of deleted, so
+/// they are kept for this boot and removed on the next one. If the boot id
+/// cannot be read, nothing is deleted.
 pub fn clean_trash() {
+    let Some(boot_id) = current_boot_id() else {
+        warn!("Failed to read boot id, keeping hot install trash");
+        return;
+    };
     let trash = Path::new(defs::HOT_INSTALL_TRASH_DIR);
-    if !trash.exists() {
+    let old = Path::new(defs::WORKING_DIR).join("hot_install_trash.old");
+    // `old` is where a previous version renamed the whole trash dir before
+    // deleting it; apply the same per-entry boot check to anything in it.
+    let mut doomed: Vec<PathBuf> = Vec::new();
+    for root in [trash, old.as_path()] {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            match trash_boot_id(&path) {
+                Some(stamped) if stamped != boot_id => doomed.push(path),
+                Some(_) => {}
+                None => stamp_trash_boot_id(&path),
+            }
+        }
+    }
+    if doomed.is_empty() {
         return;
     }
-    let old = Path::new(defs::WORKING_DIR).join("hot_install_trash.old");
-    // Left over if the previous background removal did not finish
-    if old.exists()
-        && let Err(e) = remove_dir_all(&old)
-    {
-        warn!("Failed to clean {}: {e}", old.display());
+    // Rename out of the trash dir first, then delete in the background so
+    // a large module dir does not hold up boot.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut renamed: Vec<PathBuf> = Vec::new();
+    for (index, path) in doomed.iter().enumerate() {
+        let target =
+            Path::new(defs::WORKING_DIR).join(format!("hot_install_trash.old.{nanos}.{index}"));
+        match rename(path, &target) {
+            Ok(()) => renamed.push(target),
+            Err(e) => warn!("Failed to move {}: {e}", path.display()),
+        }
     }
-    if let Err(e) = rename(trash, &old) {
-        warn!("Failed to move {}: {e}", trash.display());
+    if renamed.is_empty() {
         return;
     }
     let spawned = Command::new(assets::BUSYBOX_PATH)
         .args(["rm", "-rf"])
-        .arg(&old)
+        .args(&renamed)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
     if let Err(e) = spawned {
         warn!("Failed to spawn trash removal: {e}");
-        if let Err(e) = remove_dir_all(&old) {
-            warn!("Failed to clean {}: {e}", old.display());
+        for path in &renamed {
+            if let Err(e) = remove_dir_all(path) {
+                warn!("Failed to clean {}: {e}", path.display());
+            }
         }
     }
 }

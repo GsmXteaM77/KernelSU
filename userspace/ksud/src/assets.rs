@@ -7,7 +7,6 @@ mod android {
     use crate::defs::BINARY_DIR;
     use crate::utils::ensure_binary;
     use const_format::concatcp;
-    use std::path::Path;
 
     pub const RESETPROP_PATH: &str = concatcp!(BINARY_DIR, "resetprop");
     pub const BUSYBOX_PATH: &str = concatcp!(BINARY_DIR, "busybox");
@@ -20,12 +19,12 @@ mod android {
                 continue;
             }
             let path = format!("{BINARY_DIR}{file}");
-            // Asset::get() inflates the embedded file on every call (rust-embed
-            // "compression"). Skip it when the binary is already there: this runs
-            // at every boot in post-fs-data, before any module script.
-            if ignore_if_exist && Path::new(&path).exists() {
-                continue;
-            }
+            // Asset::get() inflates the embedded file on every call
+            // (rust-embed "compression"), but ensure_binary needs the
+            // expected size to tell an intact binary from a truncated
+            // leftover of an interrupted extraction: existence alone
+            // would keep a corrupt busybox forever. With
+            // ignore_if_exist, a size-matching file is left untouched.
             let asset =
                 Asset::get(&file).ok_or_else(|| anyhow::anyhow!("asset not found: {file}"))?;
             ensure_binary(path, &asset.data, ignore_if_exist)?;

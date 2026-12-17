@@ -144,6 +144,12 @@ pub fn on_post_fs_data() -> Result<()> {
         warn!("execute metamodule mount failed: {e}");
     }
 
+    // Mount modules that overlay the conscrypt cacerts dir with tmpfs
+    // leave cert files labeled tmpfs, which apps cannot open; relabel
+    // them to the stock system_file label. This bites on soft-reboot
+    // replay, where the tmpfs is stacked over the previous mount.
+    restorecon::fix_cacerts_labels();
+
     run_stage("post-mount", wait);
 
     std::env::set_current_dir("/").with_context(|| "failed to chdir to /")?;

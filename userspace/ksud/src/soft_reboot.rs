@@ -145,6 +145,9 @@ fn reset_boot_completed() -> Result<()> {
 }
 
 const BOOT_COMPLETED_TIMEOUT: Duration = Duration::from_secs(120);
+/// Extra wait for waitsys signal 2 after the first stop timeout, before
+/// post-fs-data replays while services may still be stopping.
+const WAITSYS_STOP_GRACE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn wait_for_boot_completed() -> Result<()> {
     sys_prop::init().context("Failed to initialize system property API")?;
@@ -186,7 +189,8 @@ pub fn soft_reboot() -> Result<()> {
 
     // Hold the shared stages lock for the whole replay so a concurrent
     // late-load or second soft-reboot cannot replay the stages at the
-    // same time. Released on `_exit` below.
+    // same time. `_exit` below skips Drop, but the lock records this
+    // pid and the next run reclaims it once the pid is dead.
     let Some(_stages_lock) = try_acquire_stages_lock("soft-reboot")? else {
         return Ok(());
     };
@@ -196,6 +200,29 @@ pub fn soft_reboot() -> Result<()> {
     // boot so they can clean up stale state of their own (e.g. a daemon
     // exit marker left by the teardown stage below).
     unsafe { std::env::set_var("KSU_EMULATED_SOFT_REBOOT", "1") };
+
+    // Fail-safe barrier first: without waitsys there is no teardown
+    // barrier, and stopping userspace anyway races post-fs-data against
+    // services that are still stopping. This must run BEFORE the
+    // emulated-soft-reboot teardown stage: aborting after teardown
+    // would leave module daemons/mounts torn down with no replay to
+    // restore them. Aborting here touches nothing.
+    let waitsys = match Waitsys::spawn() {
+        Ok(waitsys) => waitsys,
+        Err(error) => {
+            error!("failed to start waitsys, aborting soft reboot before teardown: {error:#}");
+            return Ok(());
+        }
+    };
+    if let Err(error) = waitsys.wait_for_signal(1, defs::WAITSYS_READY_TIMEOUT) {
+        error!(
+            "waitsys failed to collect services, aborting soft reboot before teardown: {error:#}"
+        );
+        terminate_waitsys(&mut Some(waitsys));
+        return Ok(());
+    }
+    let mut waitsys = Some(waitsys);
+
     if let Err(e) = reset_boot_completed() {
         warn!("reset boot completed failed: {e}");
     }
@@ -203,25 +230,6 @@ pub fn soft_reboot() -> Result<()> {
         "emulated-soft-reboot",
         ScriptWait::Until(Instant::now() + defs::EMULATED_SOFT_REBOOT_TIMEOUT),
     );
-
-    let mut waitsys = match Waitsys::spawn() {
-        Ok(waitsys) => Some(waitsys),
-        Err(error) => {
-            warn!("failed to start waitsys: {error:#}");
-            None
-        }
-    };
-    let wait_after_stop = waitsys.as_ref().is_some_and(|waitsys| {
-        if let Err(error) = waitsys.wait_for_signal(1, defs::WAITSYS_READY_TIMEOUT) {
-            warn!("waitsys failed to collect services: {error:#}");
-            false
-        } else {
-            true
-        }
-    });
-    if !wait_after_stop {
-        terminate_waitsys(&mut waitsys);
-    }
 
     info!("stop");
     let status = Command::new("/system/bin/stop")
@@ -234,7 +242,14 @@ pub fn soft_reboot() -> Result<()> {
     if let Some(waitsys) = waitsys.as_ref()
         && let Err(error) = waitsys.wait_for_signal(2, defs::WAITSYS_STOP_TIMEOUT)
     {
-        warn!("waitsys failed while waiting for services to stop: {error:#}");
+        // Userspace is already stopped, so aborting is not an option:
+        // give services a grace period to finish stopping before
+        // post-fs-data replays, then continue regardless so the device
+        // cannot get stuck on the boot logo.
+        warn!("waitsys timed out waiting for services to stop, waiting grace period: {error:#}");
+        if let Err(error) = waitsys.wait_for_signal(2, WAITSYS_STOP_GRACE_TIMEOUT) {
+            warn!("waitsys still not stopped after grace period, continuing: {error:#}");
+        }
     }
     terminate_waitsys(&mut waitsys);
 
