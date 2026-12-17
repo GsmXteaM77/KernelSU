@@ -63,3 +63,37 @@ pub fn restorecon() -> Result<()> {
     restore_syscon_if_unlabeled(defs::MODULE_DIR)?;
     Ok(())
 }
+
+/// Relabel certificate files that a mount module (e.g. MoveCertificate
+/// via a metamodule) placed on a tmpfs over the conscrypt cacerts dir.
+/// Files created on tmpfs carry the tmpfs label, which apps cannot
+/// open (avc denied, trust anchor not found) even though the certs are
+/// present; the stock cacerts label is system_file. Only files with a
+/// tmpfs/unlabeled label are touched, so a stock APEX dir is unchanged.
+pub fn fix_cacerts_labels() {
+    let mut dirs = vec![std::path::PathBuf::from("/system/etc/security/cacerts")];
+    if let Ok(entries) = std::fs::read_dir("/apex") {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("com.android.conscrypt")
+            {
+                dirs.push(entry.path().join("cacerts"));
+            }
+        }
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(con) = lgetfilecon(&path)
+                && (con.starts_with("u:object_r:tmpfs:") || con == UNLABEL_CON)
+            {
+                let _ = lsetfilecon(&path, SYSTEM_CON);
+            }
+        }
+    }
+}
