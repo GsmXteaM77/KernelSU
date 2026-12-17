@@ -663,19 +663,42 @@ pub fn handle_updated_modules() -> Result<()> {
                 // If the old module is disabled, we need to also disable the new one
                 disabled = module_dir.join(defs::DISABLE_FILE_NAME).exists();
                 removed = module_dir.join(defs::REMOVE_FILE_NAME).exists();
-                remove_dir_all(&module_dir)?;
             }
-            rename(updated_module, &module_dir)?;
+            // Create the flags in the staged dir before the swap, so a
+            // crash cannot resurrect a module that was meant to be
+            // disabled or removed in an enabled state.
             if removed {
-                let path = module_dir.join(defs::REMOVE_FILE_NAME);
+                let path = updated_module.join(defs::REMOVE_FILE_NAME);
                 if let Err(e) = ensure_file_exists(&path) {
                     warn!("Failed to create {}: {e}", path.display());
                 }
             } else if disabled {
-                let path = module_dir.join(defs::DISABLE_FILE_NAME);
+                let path = updated_module.join(defs::DISABLE_FILE_NAME);
                 if let Err(e) = ensure_file_exists(&path) {
                     warn!("Failed to create {}: {e}", path.display());
                 }
+            }
+            // Move the old dir to the hot-install trash instead of
+            // deleting it: a crash before the staged dir lands leaves
+            // the staged update in modules_update for the next boot and
+            // the old dir recoverable in trash, so the module is never
+            // simply gone. clean_trash deletes it on a later boot.
+            let stashed = if module_dir.exists() {
+                Some(hot_install::stash(&module_dir, &name.to_string_lossy())?)
+            } else {
+                None
+            };
+            if let Err(e) = rename(updated_module, &module_dir) {
+                if let Some(old) = stashed {
+                    if let Err(e) = rename(&old, &module_dir) {
+                        warn!("Failed to restore {}: {e}", module_dir.display());
+                    } else {
+                        let _ = std::fs::remove_file(
+                            module_dir.join(hot_install::TRASH_BOOT_ID_MARKER),
+                        );
+                    }
+                }
+                return Err(e.into());
             }
         }
         Ok(())

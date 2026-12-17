@@ -4,13 +4,11 @@ use rustix::process::setpgid;
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    fs::{File, OpenOptions, create_dir_all, remove_file, write},
-    io::{
-        ErrorKind::{AlreadyExists, NotFound},
-        Write,
-    },
+    fs::{File, OpenOptions, create_dir_all, remove_file},
+    io::{ErrorKind::AlreadyExists, Write},
     path::Path,
     process::Command,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::defs::KSU_TEMP_BACKUP_DIR_NAME;
@@ -86,32 +84,113 @@ pub fn ensure_dir_exists<T: AsRef<Path>>(dir: T) -> Result<()> {
     }
 }
 
+fn sync_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+}
+
+/// Unique sibling temp path for atomic replacement of `path`.
+fn temp_sibling_path(path: &Path) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = path
+        .file_name()
+        .map_or_else(|| "ksud".to_string(), |n| n.to_string_lossy().into_owned());
+    path.with_file_name(format!(".{name}.tmp.{}.{nanos}", std::process::id()))
+}
+
+/// Replace `path` with `contents` atomically: write a temp file in the
+/// same directory, fsync it, then rename over the target. A crash or
+/// power loss mid-write leaves either the old file or the complete new
+/// one, never a truncated binary.
+fn write_file_atomically(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+    let tmp = temp_sibling_path(path);
+    let write_tmp = || -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        file.write_all(contents)
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
+        file.set_permissions(Permissions::from_mode(mode))
+            .with_context(|| format!("failed to chmod {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to fsync {}", tmp.display()))?;
+        Ok(())
+    };
+    if let Err(e) = write_tmp() {
+        let _ = remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = remove_file(&tmp);
+        return Err(Error::from(e))
+            .with_context(|| format!("failed to rename {} to {}", tmp.display(), path.display()));
+    }
+    sync_parent_dir(path);
+    Ok(())
+}
+
+/// Atomically replace `path` with a copy of `source` (see
+/// `write_file_atomically`); used for self-install so an interrupted
+/// update cannot leave a missing or truncated ksud behind.
+fn copy_file_atomically(source: &Path, path: &Path, mode: u32) -> Result<()> {
+    let tmp = temp_sibling_path(path);
+    let copy_tmp = || -> Result<()> {
+        let mut src =
+            File::open(source).with_context(|| format!("failed to open {}", source.display()))?;
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("failed to create {}", tmp.display()))?;
+        std::io::copy(&mut src, &mut dst)
+            .with_context(|| format!("failed to copy to {}", tmp.display()))?;
+        dst.set_permissions(Permissions::from_mode(mode))
+            .with_context(|| format!("failed to chmod {}", tmp.display()))?;
+        dst.sync_all()
+            .with_context(|| format!("failed to fsync {}", tmp.display()))?;
+        Ok(())
+    };
+    if let Err(e) = copy_tmp() {
+        let _ = remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = remove_file(&tmp);
+        return Err(Error::from(e))
+            .with_context(|| format!("failed to rename {} to {}", tmp.display(), path.display()));
+    }
+    sync_parent_dir(path);
+    Ok(())
+}
+
 pub fn ensure_binary<T: AsRef<Path>>(
     path: T,
     contents: &[u8],
     ignore_if_exist: bool,
 ) -> Result<()> {
-    if ignore_if_exist && path.as_ref().exists() {
+    let path = path.as_ref();
+    // Skip only a file that is plausibly intact: a truncated leftover
+    // from an interrupted extraction must be rewritten, not kept forever.
+    if ignore_if_exist
+        && std::fs::metadata(path).is_ok_and(|m| {
+            m.is_file() && m.len() == u64::try_from(contents.len()).unwrap_or(u64::MAX)
+        })
+    {
         return Ok(());
     }
 
-    ensure_dir_exists(path.as_ref().parent().ok_or_else(|| {
-        anyhow::anyhow!(
-            "{} does not have parent directory",
-            path.as_ref().to_string_lossy()
-        )
+    ensure_dir_exists(path.parent().ok_or_else(|| {
+        anyhow::anyhow!("{} does not have parent directory", path.to_string_lossy())
     })?)?;
 
-    if let Err(e) = remove_file(path.as_ref())
-        && e.kind() != NotFound
-    {
-        return Err(Error::from(e))
-            .with_context(|| format!("failed to unlink {}", path.as_ref().display()));
-    }
-
-    write(&path, contents)?;
-    set_permissions(&path, Permissions::from_mode(0o755))?;
-    Ok(())
+    write_file_atomically(path, contents, 0o755)
 }
 
 unsafe extern "C" fn property_read_callback(
@@ -232,12 +311,13 @@ fn link_ksud_to_bin() -> Result<()> {
 
 pub fn install(libadbroot: Option<PathBuf>, data_path: Option<PathBuf>) -> Result<()> {
     ensure_dir_exists(defs::ADB_DIR)?;
-    let _ = std::fs::remove_file(defs::DAEMON_PATH);
-    std::fs::copy(
-        // We should use /proc/self/exe, DO NOT resolve the real path
-        // So that if someone execute /data/adb/ksud install, ksud won't be removed unexpectedly
-        "/proc/self/exe",
-        defs::DAEMON_PATH,
+    // We should use /proc/self/exe, DO NOT resolve the real path.
+    // Replace atomically via a sibling temp file so an interrupted
+    // install keeps the previous ksud instead of deleting it first.
+    copy_file_atomically(
+        Path::new("/proc/self/exe"),
+        Path::new(defs::DAEMON_PATH),
+        0o755,
     )?;
     restorecon::lsetfilecon(defs::DAEMON_PATH, restorecon::KSU_CON)?;
     // install binary assets
@@ -247,8 +327,7 @@ pub fn install(libadbroot: Option<PathBuf>, data_path: Option<PathBuf>) -> Resul
 
     if let Some(libadbroot) = libadbroot {
         ensure_dir_exists(defs::LIBRARY_DIR)?;
-        let _ = std::fs::remove_file(defs::LIBADBROOT_PATH);
-        let _ = std::fs::copy(libadbroot, defs::LIBADBROOT_PATH);
+        let _ = copy_file_atomically(&libadbroot, Path::new(defs::LIBADBROOT_PATH), 0o644);
     }
 
     if let Some(data_path) = data_path {

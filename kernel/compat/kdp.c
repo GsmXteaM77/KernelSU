@@ -85,7 +85,13 @@ static void __nocfi kdp_commit_worker(struct work_struct *work)
     target_real_cred = rcu_access_pointer(cw->target->real_cred);
     if (target_cred != old_cred || target_real_cred != old_cred) {
         task_unlock(cw->target);
-        abort_creds(ro_cred);
+        /* ro_cred is a KDP RO cred with an initial use count of 2 (for
+         * the cred+real_cred pair it would have been installed as), so
+         * it must go through the KDP put path twice, exactly like the
+         * replaced cred on the success path. abort_creds() would write
+         * the protected refcount directly. */
+        ksu_put_cred(ro_cred);
+        ksu_put_cred(ro_cred);
         cw->result = -EBUSY;
         goto out;
     }
