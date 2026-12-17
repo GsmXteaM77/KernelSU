@@ -190,10 +190,10 @@ pub fn try_acquire_stages_lock(owner: &str) -> Result<Option<StagesLock>> {
                     return Ok(None);
                 }
                 if read_lock_token(&trash) != observed_token {
-                    if !dir.exists() {
-                        let _ = std::fs::rename(&trash, dir);
-                    } else {
+                    if dir.exists() {
                         let _ = std::fs::remove_dir_all(&trash);
+                    } else {
+                        let _ = std::fs::rename(&trash, dir);
                     }
                     warn!("{owner}: stages lock changed while reclaiming, skipping");
                     return Ok(None);
