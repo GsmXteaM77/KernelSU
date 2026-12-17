@@ -555,7 +555,7 @@ static int __nocfi my_sel_open_handle_status(struct inode *inode, struct file *f
     return ret;
 }
 
-static void hook_selinux_status_open();
+static int hook_selinux_status_open();
 static void ksu_selinux_hide_unhook();
 static int ksu_selinux_hide_enable()
 {
@@ -575,7 +575,11 @@ static int ksu_selinux_hide_enable()
         pr_err("selinux_hide: no write_op found!\n");
         return -ENOSYS;
     }
-    hook_selinux_status_open();
+    ret = hook_selinux_status_open();
+    if (ret) {
+        pr_err("selinux_hide: init: hook_selinux_status_open err: %d\n", ret);
+        return ret;
+    }
 
     security_dump_masked_av_fn = find_kernel_symbol_exact("security_dump_masked_av");
     if (!security_dump_masked_av_fn) {
@@ -767,21 +771,29 @@ void ksu_selinux_hide_handle_second_stage()
 
 void ksu_selinux_hide_handle_post_fs_data()
 {
-    static_key_disable(&fake_status_initialize_key.key);
-    if (!fake_status) {
-        pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
+    if (fake_status) {
+        static_key_disable(&fake_status_initialize_key.key);
+    } else {
+        // Boot may still be permissive here, so initialize_fake_status()
+        // skipped the capture.  Keep the late-init key enabled so the
+        // first status open after enforcing can still fill fake_status;
+        // disabling it now would leave the fake status empty forever.
+        pr_warn("selinux_hide: fake status not initialized after post-fs-data, keeping late initialization\n");
     }
 }
 
-static void hook_selinux_status_open()
+static int hook_selinux_status_open()
 {
-    if (orig_sel_open_handle_status)
-        return;
+    if (orig_sel_open_handle_status) {
+        // Already installed; a missing call-through means an earlier
+        // rollback failed and the hook is live but broken.
+        return callthru_sel_open_handle_status ? 0 : -ENOSYS;
+    }
     if (!sel_open_handle_status_slot) {
         struct file_operations *ops = find_kernel_symbol_exact("sel_handle_status_ops");
         if (!ops) {
             pr_err("selinux_hide: sel_handle_status_ops not found, fake status will not work\n");
-            return;
+            return -ENOENT;
         }
         sel_open_handle_status_slot = &ops->open;
     }
@@ -792,19 +804,27 @@ static void hook_selinux_status_open()
         pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\n", ret);
         sel_open_handle_status_slot = NULL;
         orig_sel_open_handle_status = NULL;
-        return;
+        return ret;
     }
     callthru_sel_open_handle_status = static_branch_unlikely(&ksu_rkp_key) ?
                                           (sel_open_handle_status_fn)ksu_rkp_get_stub(orig_sel_open_handle_status) :
                                           orig_sel_open_handle_status;
     if (!callthru_sel_open_handle_status) {
         pr_err("selinux_hide: init: no call-through for sel_open_handle_status\n");
-        if (ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
-                           sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE))
-            pr_err("selinux_hide: init: failed to roll back sel_open_handle_status\n");
+        ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
+                             sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
+        if (ret) {
+            // Hook is still installed; keep slot/orig so unhook can
+            // retry the restore instead of stranding it.
+            pr_err("selinux_hide: init: failed to roll back sel_open_handle_status (%d), keeping hook tracking\n",
+                   ret);
+            return ret;
+        }
         sel_open_handle_status_slot = NULL;
         orig_sel_open_handle_status = NULL;
+        return -ENOSYS;
     }
+    return 0;
 }
 
 void __init ksu_selinux_hide_init()
@@ -823,6 +843,7 @@ void __init ksu_selinux_hide_init()
 void __exit ksu_selinux_hide_exit()
 {
     mutex_lock(&selinux_hide_mutex);
+    ksu_selinux_hide_enabled = false;
     if (ksu_selinux_hide_running) {
         ksu_selinux_hide_disable();
         ksu_selinux_hide_running = false;
@@ -831,11 +852,13 @@ void __exit ksu_selinux_hide_exit()
     }
     mutex_unlock(&selinux_hide_mutex);
     ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
-    mutex_lock(&selinux_state.status_lock);
-    if (fake_status)
-        __free_page(fake_status);
-    fake_status = NULL;
-    mutex_unlock(&selinux_state.status_lock);
+    /*
+     * Deliberately leak the fake_status page: already-open status fds
+     * keep it in filp->private_data and mmap it with no refcount we can
+     * wait on, so freeing it here would be a use-after-free for those
+     * mappings.  One page per module load is the safer trade (same
+     * rationale as the RKP stub page in compat/rkp.c).
+     */
 }
 
 void ksu_selinux_hide_drop_backup_if_unused()

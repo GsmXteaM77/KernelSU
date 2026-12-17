@@ -1,10 +1,17 @@
 use anyhow::{Context, Result};
-use log::{info, warn};
+use log::{error, info, warn};
 use rustix::cstr;
-use std::{process::Command, time::Instant};
+use std::{
+    fs::{File, OpenOptions},
+    io::Write,
+    os::fd::AsRawFd,
+    path::Path,
+    process::Command,
+    time::Instant,
+};
 
 use crate::module::{ScriptWait, handle_updated_modules, prune_modules};
-use crate::{assets, defs, init_event, metamodule, restorecon, utils};
+use crate::{assets, defs, init_event, ksucalls, metamodule, restorecon, utils};
 
 fn dump_process_info(label: &str) {
     use rustix::process::{getgid, getgroups, getpid, getuid};
@@ -36,6 +43,46 @@ fn dump_process_info(label: &str) {
 }
 
 const LATE_LOAD_DONE_MARKER: &str = "/data/adb/ksu/.late_load_done";
+const STAGES_LOCK_PATH: &str = "/data/adb/ksu/.stages.lock";
+
+/// RAII guard for the shared stages lock. Dropping it closes the file,
+/// which releases the flock; process exit (including `_exit`) does too.
+pub(crate) struct StagesLock {
+    _file: File,
+}
+
+/// Try to take the lock shared by late-load and soft-reboot stage replays.
+///
+/// Both replay the same module stages, so running them concurrently (or
+/// twice) double-mounts modules and replays service scripts. This is
+/// deliberately non-blocking: the second process logs and exits instead of
+/// queueing up a stale replay behind the first. Returns `Ok(None)` when
+/// another stages run already holds the lock.
+pub(crate) fn try_acquire_stages_lock(owner: &str) -> Result<Option<StagesLock>> {
+    if let Some(parent) = Path::new(STAGES_LOCK_PATH).parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(STAGES_LOCK_PATH)
+        .with_context(|| format!("failed to open stages lock {STAGES_LOCK_PATH}"))?;
+    let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if ret == 0 {
+        return Ok(Some(StagesLock { _file: file }));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        warn!(
+            "{owner}: another late-load/soft-reboot stages run is already in progress \
+             ({STAGES_LOCK_PATH} held), skipping"
+        );
+        return Ok(None);
+    }
+    Err(err).with_context(|| format!("failed to lock {STAGES_LOCK_PATH}"))
+}
 
 fn current_boot_id() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
@@ -54,21 +101,54 @@ fn late_load_already_done() -> bool {
     std::fs::read_to_string(LATE_LOAD_DONE_MARKER).is_ok_and(|s| s.trim() == boot_id)
 }
 
-fn mark_late_load_done() {
-    if let Some(boot_id) = current_boot_id()
-        && let Err(e) = std::fs::write(LATE_LOAD_DONE_MARKER, boot_id)
+/// Write the done marker atomically (tmp file + fsync + rename + dir fsync)
+/// so a crash or power loss mid-write can never leave a truncated marker
+/// that looks valid, and surface failures instead of swallowing them.
+fn mark_late_load_done() -> Result<()> {
+    let boot_id = current_boot_id().context("failed to read current boot id for marker")?;
+    let marker = Path::new(LATE_LOAD_DONE_MARKER);
+    let tmp = marker.with_extension("tmp");
     {
-        warn!("write late-load marker failed: {e}");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .with_context(|| format!("failed to open marker tmp {}", tmp.display()))?;
+        file.write_all(boot_id.as_bytes())
+            .with_context(|| format!("failed to write marker tmp {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to fsync marker tmp {}", tmp.display()))?;
     }
+    std::fs::rename(&tmp, marker)
+        .with_context(|| format!("failed to rename marker tmp to {}", marker.display()))?;
+    if let Some(parent) = marker.parent() {
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .with_context(|| format!("failed to fsync marker dir {}", parent.display()))?;
+    }
+    Ok(())
 }
 
 pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Result<()> {
     utils::daemonize(false)?;
+    // Hold the shared stages lock for the whole run so a concurrent
+    // late-load or soft-reboot cannot replay the stages at the same time.
+    let Some(_stages_lock) = try_acquire_stages_lock("late-load")? else {
+        return Ok(());
+    };
     info!("late-load command triggered!");
     dump_process_info("late-load start");
 
     // 1. Check if KernelSU is already loaded
     if ksuinit::has_kernelsu() {
+        if !ksucalls::is_late_load() {
+            // KernelSU came up with the kernel on a normal (flashed) boot,
+            // so init already ran the stages. Replaying them here would
+            // double-mount modules and re-run service scripts.
+            info!("KernelSU loaded at boot (not late-load), skipping late-load stages");
+            return Ok(());
+        }
         if late_load_already_done() {
             // Re-running the stages would double-mount modules and replay
             // service scripts; a completed late-load in this boot is final.
@@ -121,9 +201,14 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
 
     crate::hot_install::clean_trash();
 
+    // Critical stage failures must not be marked done: without the marker
+    // a later late-load in this boot retries the stages as recovery.
+    let mut critical_failed = false;
+
     // 5. Handle module updates
     if let Err(e) = handle_updated_modules() {
         warn!("handle updated modules failed: {e}");
+        critical_failed = true;
     }
 
     if let Err(e) = prune_modules() {
@@ -161,6 +246,7 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
     // 10. Execute metamodule mount script (OverlayFS)
     if let Err(e) = metamodule::exec_mount_script(defs::MODULE_DIR) {
         warn!("execute metamodule mount failed: {e}");
+        critical_failed = true;
     }
 
     // 11. Execute post-mount stage scripts using the same deadline
@@ -172,7 +258,15 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
     // 13. Execute boot-completed stage scripts (non-blocking)
     init_event::run_stage("boot-completed", ScriptWait::NoWait);
 
-    mark_late_load_done();
+    let marker_result = if critical_failed {
+        error!("critical late-load stage failed, not writing done marker; a retry can recover");
+        Ok(())
+    } else {
+        mark_late_load_done()
+    };
+    if let Err(e) = &marker_result {
+        error!("write late-load marker failed: {e:#}");
+    }
 
     // 14. Restart Manager so it gets a fresh ksu fd from the newly loaded kernel module
     info!("Restarting KernelSU Manager {package_name}...");
@@ -187,5 +281,7 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
         ])
         .status();
 
-    Ok(())
+    // Surface marker write failures after the Manager restart above, so
+    // the error is visible without skipping the restart.
+    marker_result
 }
