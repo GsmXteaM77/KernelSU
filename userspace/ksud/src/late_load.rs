@@ -55,10 +55,10 @@ fn late_load_already_done() -> bool {
 }
 
 fn mark_late_load_done() {
-    if let Some(boot_id) = current_boot_id() {
-        if let Err(e) = std::fs::write(LATE_LOAD_DONE_MARKER, boot_id) {
-            warn!("write late-load marker failed: {e}");
-        }
+    if let Some(boot_id) = current_boot_id()
+        && let Err(e) = std::fs::write(LATE_LOAD_DONE_MARKER, boot_id)
+    {
+        warn!("write late-load marker failed: {e}");
     }
 }
 
