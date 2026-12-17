@@ -1,0 +1,59 @@
+name: Sync KernelSU Samsung release
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync release tag in README
+        run: |
+          python3 - <<'PY'
+          import json, re, sys, urllib.request
+          from pathlib import Path
+          req = urllib.request.Request(
+              "https://api.github.com/repos/GsmXteaM77/KernelSU/releases/latest",
+              headers={"Accept": "application/vnd.github+json", "User-Agent": "sync-kernelsu-release"},
+          )
+          with urllib.request.urlopen(req) as resp:
+              tag = json.load(resp)["tag_name"]
+          m = re.fullmatch(r"samsung-v(\d+)\.(\d+)", tag)
+          if not m:
+              print(f"Latest tag {tag} is not a samsung-vX.Y release; skipping")
+              sys.exit(0)
+          latest = (int(m.group(1)), int(m.group(2)))
+          readme = Path("README.md")
+          if not readme.exists():
+              print("No README.md; skipping")
+              sys.exit(0)
+          text = readme.read_text(encoding="utf-8")
+          found = [(int(a), int(b)) for a, b in re.findall(r"samsung-v(\d+)\.(\d+)", text)]
+          if not found:
+              print("No samsung-vX.Y tag in README; skipping")
+              sys.exit(0)
+          current = max(found)
+          if current >= latest:
+              print(f"README already at samsung-v{current[0]}.{current[1]}")
+              sys.exit(0)
+          old = f"samsung-v{current[0]}.{current[1]}"
+          readme.write_text(text.replace(old, tag), encoding="utf-8")
+          print(f"Updated README {old} -> {tag}")
+          PY
+      - name: Commit if changed
+        run: |
+          if git diff --quiet; then
+            echo "No changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git commit -m "Update KernelSU Samsung showcase to latest release"
+          git push
