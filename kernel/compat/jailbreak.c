@@ -34,6 +34,8 @@ int init_jailbreak(void)
 
 void exit_jailbreak(void)
 {
-    kdp_jb_exit();
+    /* Reverse of init order: RKP branch sites are restored while KDP
+     * protections are still in their jailbreak state, KDP goes last. */
     rkp_jb_exit();
+    kdp_jb_exit();
 }

@@ -22,6 +22,7 @@ use crate::{
     assets, defs,
     init_event::{on_boot_completed, on_post_fs_data, on_services, run_stage},
     ksucalls,
+    late_load::try_acquire_stages_lock,
     module::ScriptWait,
     utils::{self, switch_mnt_ns},
 };
@@ -143,13 +144,31 @@ fn reset_boot_completed() -> Result<()> {
     Ok(())
 }
 
+const BOOT_COMPLETED_TIMEOUT: Duration = Duration::from_secs(120);
+
 fn wait_for_boot_completed() -> Result<()> {
     sys_prop::init().context("Failed to initialize system property API")?;
     let rp = resetprop();
     info!("waiting for boot complete");
-    rp.wait("sys.boot_completed", Some("0"), None)
-        .context("wait for sys.boot_completed failed")?;
-    Ok(())
+    // Bounded wait: if sys.boot_completed never flips (a service is stuck),
+    // still run the boot-completed stage instead of hanging forever with
+    // the stages lock held.
+    match rp.wait(
+        "sys.boot_completed",
+        Some("0"),
+        Some(BOOT_COMPLETED_TIMEOUT),
+    ) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            warn!(
+                "timed out after {}s waiting for sys.boot_completed, \
+                 running boot-completed stage anyway",
+                BOOT_COMPLETED_TIMEOUT.as_secs()
+            );
+            Ok(())
+        }
+        Err(e) => Err(e).context("wait for sys.boot_completed failed"),
+    }
 }
 
 pub fn soft_reboot() -> Result<()> {
@@ -164,6 +183,13 @@ pub fn soft_reboot() -> Result<()> {
         chdir("/")?;
         Ok(())
     })?;
+
+    // Hold the shared stages lock for the whole replay so a concurrent
+    // late-load or second soft-reboot cannot replay the stages at the
+    // same time. Released on `_exit` below.
+    let Some(_stages_lock) = try_acquire_stages_lock("soft-reboot")? else {
+        return Ok(());
+    };
 
     info!("emulating soft_reboot!");
     // Let module scripts distinguish a soft-reboot replay from a cold
@@ -232,7 +258,11 @@ pub fn soft_reboot() -> Result<()> {
         Err(error) => warn!("start failed: {error:#}"),
         _ => {}
     }
-    post_fs_data?;
+    // A post-fs-data failure must not skip the remaining stages: services
+    // and boot-completed scripts still need their replay.
+    if let Err(e) = post_fs_data {
+        error!("post-fs-data failed, continuing with services/boot-completed: {e:#}");
+    }
     info!("services");
     on_services();
     if let Err(e) = wait_for_boot_completed() {

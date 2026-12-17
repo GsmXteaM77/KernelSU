@@ -162,6 +162,37 @@ static int ksu_restore_site(struct ksu_branch_site *site)
 }
 
 /*
+ * Drop one reference to a hooked site, restoring the original text when
+ * the last reference goes away.  Caller holds ksu_site_lock.  The
+ * refcount is only decremented once the outcome is known: decrementing
+ * before a restore that then fails would leave the site installed with
+ * a refcount of zero (or negative on retry), so the next unhook would
+ * skip the restore entirely and leak a live branch into module text.
+ */
+static int ksu_unhook_site(struct ksu_branch_site *site, void *current_fn)
+{
+    int stub_idx = site->stub_idx;
+    int ret;
+
+    if (site->refcount > 1) {
+        site->refcount--;
+        pr_info("ksu: branch site at %pS still held (refcount %d)\n", site->fn_addr, site->refcount);
+        return 0;
+    }
+
+    ret = ksu_restore_site(site);
+    if (ret) {
+        pr_err("ksu: branch site restore failed at %pS: %d\n", current_fn, ret);
+        return ret;
+    }
+    *site = ksu_sites[--ksu_site_count];
+    ksu_release_stub_idx(stub_idx);
+    module_put(THIS_MODULE);
+    pr_info("ksu: branch site removed at %pS\n", current_fn);
+    return 0;
+}
+
+/*
  * On pre-KCFI kernels (5.10/5.15) symbol resolution prefers the .cfi_jt
  * jump-table entry, whose first instruction is an unconditional B to the
  * real function.  Branch-patching the jump table itself is rejected as
@@ -204,26 +235,9 @@ int ksu_rkp_branch_patch(void *dst, void *src)
     site = ksu_find_site(current_fn);
     if (site) {
         if (new_fn == site->fn_addr || new_fn == site->jt_addr) {
-            int stub_idx = site->stub_idx;
-
-            if (--site->refcount > 0) {
-                pr_info("ksu: branch site at %pS still held (refcount %d)\n", site->fn_addr, site->refcount);
-                mutex_unlock(&ksu_site_lock);
-                return 0;
-            }
-
-            ret = ksu_restore_site(site);
-            if (ret) {
-                mutex_unlock(&ksu_site_lock);
-                pr_err("ksu: branch site restore failed at %pS: %d\n", current_fn, ret);
-                return ret;
-            }
-            *site = ksu_sites[--ksu_site_count];
-            ksu_release_stub_idx(stub_idx);
-            module_put(THIS_MODULE);
-            pr_info("ksu: branch site removed at %pS\n", current_fn);
+            ret = ksu_unhook_site(site, current_fn);
             mutex_unlock(&ksu_site_lock);
-            return 0;
+            return ret;
         }
 
         if (new_fn == site->hook_fn) {
@@ -258,7 +272,20 @@ int ksu_rkp_branch_patch(void *dst, void *src)
         pr_info("ksu: resolved .cfi_jt %pS -> %pS\n", jt_addr, current_fn);
         site = ksu_find_site(current_fn);
         if (site) {
-            /* Real entry already hooked via another alias. */
+            /*
+             * Real entry already hooked, possibly via its real address
+             * with no jump-table alias recorded yet.  Learn the alias so
+             * later lookups by .cfi_jt address find the site, and treat
+             * a restore request here exactly like the main path instead
+             * of refusing it as a second owner.
+             */
+            if (!site->jt_addr)
+                site->jt_addr = jt_addr;
+            if (new_fn == site->fn_addr || new_fn == site->jt_addr) {
+                ret = ksu_unhook_site(site, jt_addr);
+                mutex_unlock(&ksu_site_lock);
+                return ret;
+            }
             if (new_fn == site->hook_fn) {
                 site->refcount++;
                 mutex_unlock(&ksu_site_lock);
@@ -283,11 +310,26 @@ int ksu_rkp_branch_patch(void *dst, void *src)
             return -ENOMEM;
         }
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-        set_memory_rox((unsigned long)ksu_stub_page, 1);
+        ret = set_memory_rox((unsigned long)ksu_stub_page, 1);
 #else
-        set_memory_ro((unsigned long)ksu_stub_page, 1);
-        set_memory_x((unsigned long)ksu_stub_page, 1);
+        ret = set_memory_ro((unsigned long)ksu_stub_page, 1);
+        if (!ret)
+            ret = set_memory_x((unsigned long)ksu_stub_page, 1);
 #endif
+        if (ret) {
+            /*
+             * A stub page that is not RO+X must not be published:
+             * call-through stubs would either fault on execute or sit
+             * in writable executable memory.  Free it and clear the
+             * pointer so a later install retries from scratch instead
+             * of reusing a half-configured page.
+             */
+            pr_err("ksu: stub page set_memory failed: %d\n", ret);
+            ksu_exec_free(ksu_stub_page);
+            ksu_stub_page = NULL;
+            mutex_unlock(&ksu_site_lock);
+            return -EIO;
+        }
     }
 
     u32 fn0_insn = *(u32 *)current_fn;
@@ -412,8 +454,16 @@ int ksu_rkp_branch_patch(void *dst, void *src)
     return 0;
 }
 
-void ksu_rkp_branch_exit(void)
+/*
+ * Restore every installed site and return how many could not be
+ * restored.  The header declares ksu_rkp_branch_exit() as void, so the
+ * count is reported through this helper for the in-file caller that
+ * decides whether the RKP static key may be turned off.
+ */
+static int ksu_rkp_branch_exit_count(void)
 {
+    int remaining;
+
     mutex_lock(&ksu_site_lock);
     /* Restore every site we can; a single failure must not leave the
      * remaining hooks installed.  Failed sites stay in the table and
@@ -439,7 +489,14 @@ void ksu_rkp_branch_exit(void)
      * into execution of freed memory.  One page per module load is the
      * safer trade.
      */
+    remaining = ksu_site_count;
     mutex_unlock(&ksu_site_lock);
+    return remaining;
+}
+
+void ksu_rkp_branch_exit(void)
+{
+    ksu_rkp_branch_exit_count();
 }
 
 void *ksu_rkp_get_stub(void *fn)
@@ -457,8 +514,15 @@ void *ksu_rkp_get_stub(void *fn)
 
 void rkp_jb_exit(void)
 {
-    ksu_rkp_branch_exit();
-    static_branch_disable(&ksu_rkp_key);
+    /*
+     * Only turn the static key off once every site is restored.  A
+     * site that failed to restore still branches into module text, so
+     * the RKP-aware paths must stay enabled for it.
+     */
+    if (!ksu_rkp_branch_exit_count())
+        static_branch_disable(&ksu_rkp_key);
+    else
+        pr_err("ksu: RKP branch sites remain installed; keeping RKP key enabled\n");
 }
 
 #else /* !__aarch64__ */

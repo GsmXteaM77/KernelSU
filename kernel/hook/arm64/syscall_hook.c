@@ -49,13 +49,19 @@ static int patch_syscall_table(int nr, syscall_fn_t fn)
 
 // Direct syscall table patching: overwrite syscall_table[nr] with fn,
 // save original to *old, and record for restoration at module exit.
-void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
+// Returns 0 on success; on failure the hook is not installed (or, if the
+// rollback itself fails, the tracking entry is kept so exit can retry).
+int ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
 {
+    int ret;
+
+    if (old)
+        *old = NULL;
     if (ksu_syscall_table == NULL)
-        return;
+        return -ENOENT;
     if (nr < 0 || nr >= __NR_syscalls) {
         pr_info("invalid nr: %d\n", nr);
-        return;
+        return -EINVAL;
     }
 
     mutex_lock(&hooked_entries_lock);
@@ -72,20 +78,23 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
         }
     }
     if (!found) {
-        if (hooked_count < ARRAY_SIZE(hooked_entries)) {
-            hooked_entries[hooked_count].nr = nr;
-            hooked_entries[hooked_count].orig = orig;
-            hooked_count++;
-        } else {
-            pr_warn("hooked_entries full, cannot track syscall %d for restoration\n", nr);
+        if (hooked_count >= ARRAY_SIZE(hooked_entries)) {
+            pr_err("hooked_entries full, cannot track syscall %d for restoration\n", nr);
+            mutex_unlock(&hooked_entries_lock);
+            return -ENOSPC;
         }
+        hooked_entries[hooked_count].nr = nr;
+        hooked_entries[hooked_count].orig = orig;
+        hooked_count++;
     }
 
-    if (patch_syscall_table(nr, fn)) {
-        if (old)
-            *old = NULL;
+    ret = patch_syscall_table(nr, fn);
+    if (ret) {
+        // Nothing was installed; drop the tracking entry we just added.
+        if (!found)
+            hooked_entries[i] = hooked_entries[--hooked_count];
         mutex_unlock(&hooked_entries_lock);
-        return;
+        return ret;
     }
 
     if (old) {
@@ -102,22 +111,30 @@ void ksu_syscall_table_hook(int nr, syscall_fn_t fn, syscall_fn_t *old)
 
             if (!stub) {
                 pr_err("syscall %d: no RKP call-through stub, rolling back hook\n", nr);
-                patch_syscall_table(nr, orig);
+                ret = patch_syscall_table(nr, orig);
+                if (ret) {
+                    // Hook is still installed with no call-through; keep
+                    // the tracking entry so unhook/exit can retry.
+                    pr_err("syscall %d: rollback failed (%d), hook left installed\n", nr, ret);
+                } else if (!found) {
+                    hooked_entries[i] = hooked_entries[--hooked_count];
+                }
                 *old = NULL;
                 mutex_unlock(&hooked_entries_lock);
-                return;
+                return -ENOSYS;
             }
             *old = stub;
         }
     }
 
     mutex_unlock(&hooked_entries_lock);
+    return 0;
 }
 
 // Restore syscall_table[nr] to its original value and remove from tracking list.
 void ksu_syscall_table_unhook(int nr)
 {
-    int i;
+    int i, ret;
 
     if (ksu_syscall_table == NULL)
         return;
@@ -128,7 +145,14 @@ void ksu_syscall_table_unhook(int nr)
 
     for (i = 0; i < hooked_count; i++) {
         if (hooked_entries[i].nr == nr) {
-            patch_syscall_table(nr, hooked_entries[i].orig);
+            ret = patch_syscall_table(nr, hooked_entries[i].orig);
+            if (ret) {
+                // Keep the entry so a later unhook/exit can retry the
+                // restore; dropping it would strand the hook.
+                pr_err("unhook syscall %d failed (%d), keeping tracking entry\n", nr, ret);
+                mutex_unlock(&hooked_entries_lock);
+                return;
+            }
             // Remove entry by swapping with last
             hooked_entries[i] = hooked_entries[--hooked_count];
             mutex_unlock(&hooked_entries_lock);
@@ -242,8 +266,11 @@ void __init ksu_syscall_hook_init(void)
         return;
     }
 
+    if (ksu_syscall_table_hook(ni_slot, (syscall_fn_t)ksu_syscall_dispatcher, NULL)) {
+        pr_err("failed to install dispatcher at slot %d\n", ni_slot);
+        return;
+    }
     ksu_dispatcher_nr = ni_slot;
-    ksu_syscall_table_hook(ksu_dispatcher_nr, (syscall_fn_t)ksu_syscall_dispatcher, NULL);
     pr_info("dispatcher installed at slot %d\n", ksu_dispatcher_nr);
 }
 
@@ -257,16 +284,25 @@ void __exit ksu_syscall_hook_exit(void)
     // First, restore all patched syscall table entries while the dispatcher
     // and hook table are still intact, so in-flight syscalls see valid state.
     mutex_lock(&hooked_entries_lock);
-    for (i = 0; i < hooked_count; i++) {
-        int nr = hooked_entries[i].nr;
-        syscall_fn_t orig = hooked_entries[i].orig;
+    {
+        int kept = 0;
 
-        pr_info("restore syscall %d to 0x%lx\n", nr, (unsigned long)orig);
-        if (ksu_patch_text(&ksu_syscall_table[nr], &orig, sizeof(orig), KSU_PATCH_TEXT_FLUSH_DCACHE)) {
-            pr_err("restore syscall %d failed\n", nr);
+        for (i = 0; i < hooked_count; i++) {
+            int nr = hooked_entries[i].nr;
+            syscall_fn_t orig = hooked_entries[i].orig;
+
+            pr_info("restore syscall %d to 0x%lx\n", nr, (unsigned long)orig);
+            if (ksu_patch_text(&ksu_syscall_table[nr], &orig, sizeof(orig), KSU_PATCH_TEXT_FLUSH_DCACHE)) {
+                // Keep the tracking entry: the hook is still installed
+                // and dropping the record would lose the only way back.
+                pr_err("restore syscall %d failed, keeping tracking entry\n", nr);
+                hooked_entries[kept++] = hooked_entries[i];
+            }
         }
+        hooked_count = kept;
+        if (kept)
+            pr_err("%d syscall hook(s) could not be restored\n", kept);
     }
-    hooked_count = 0;
     mutex_unlock(&hooked_entries_lock);
 
 clear_state:
@@ -277,7 +313,8 @@ clear_state:
     memset(syscall_hooks, 0, sizeof(syscall_hooks));
     ksu_dispatcher_nr = -1;
 
-    pr_info("all syscall hooks restored\n");
+    if (!hooked_count)
+        pr_info("all syscall hooks restored\n");
 }
 
 #endif /* __aarch64__ */
