@@ -495,18 +495,33 @@ static void initialize_fake_status()
     struct selinux_kernel_status *new_status = page_address(new_page);
     memcpy(new_status, status, sizeof(*status));
     if (ksu_late_loaded) {
-        // In late_load mode the loader may have reloaded sepolicy before us,
-        // so the captured page is not stock. Serve what a stock boot ends
-        // with instead: creation sentinel below 6.10, one load plus one
-        // setenforce above.
+        /*
+         * This capture runs before apply_kernelsu_rules(), so a captured
+         * page that is already enforcing with a consistent sequence /
+         * policyload pair is the device's own stock state; serve it as-is
+         * instead of assuming every device ends boot at sequence=4,
+         * policyload=1.  Each policy load and each setenforce advances
+         * sequence by two, so a consistent page has an even sequence of
+         * at least twice the policyload count.
+         *
+         * Only an inconsistent capture (permissive, no policy load, odd
+         * or too-small sequence -- e.g. the loader left SELinux
+         * permissive) falls back to the normalized stock values:
+         * creation sentinel below 6.10, one load plus one setenforce
+         * above.
+         */
+        bool captured_consistent = new_status->enforcing && new_status->policyload >= 1 &&
+                                   !(new_status->sequence & 1) &&
+                                   new_status->sequence >= 2 * new_status->policyload;
+
+        if (!captured_consistent) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
-        new_status->sequence = 4;
-        new_status->policyload = 1;
+            new_status->sequence = 4;
+            new_status->policyload = 1;
 #else
-        new_status->sequence = 0;
-        new_status->policyload = 0;
+            new_status->sequence = 0;
+            new_status->policyload = 0;
 #endif
-        if (!new_status->enforcing) {
             new_status->enforcing = 1;
         }
     }
