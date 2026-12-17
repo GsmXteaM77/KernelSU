@@ -51,9 +51,7 @@ fn late_load_already_done() -> bool {
     let Some(boot_id) = current_boot_id() else {
         return false;
     };
-    std::fs::read_to_string(LATE_LOAD_DONE_MARKER)
-        .map(|s| s.trim() == boot_id)
-        .unwrap_or(false)
+    std::fs::read_to_string(LATE_LOAD_DONE_MARKER).is_ok_and(|s| s.trim() == boot_id)
 }
 
 fn mark_late_load_done() {
