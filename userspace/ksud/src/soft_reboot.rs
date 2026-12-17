@@ -153,7 +153,11 @@ fn wait_for_boot_completed() -> Result<()> {
     // Bounded wait: if sys.boot_completed never flips (a service is stuck),
     // still run the boot-completed stage instead of hanging forever with
     // the stages lock held.
-    match rp.wait("sys.boot_completed", Some("0"), Some(BOOT_COMPLETED_TIMEOUT)) {
+    match rp.wait(
+        "sys.boot_completed",
+        Some("0"),
+        Some(BOOT_COMPLETED_TIMEOUT),
+    ) {
         Ok(true) => Ok(()),
         Ok(false) => {
             warn!(

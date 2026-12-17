@@ -816,8 +816,7 @@ static int hook_selinux_status_open()
         if (ret) {
             // Hook is still installed; keep slot/orig so unhook can
             // retry the restore instead of stranding it.
-            pr_err("selinux_hide: init: failed to roll back sel_open_handle_status (%d), keeping hook tracking\n",
-                   ret);
+            pr_err("selinux_hide: init: failed to roll back sel_open_handle_status (%d), keeping hook tracking\n", ret);
             return ret;
         }
         sel_open_handle_status_slot = NULL;
