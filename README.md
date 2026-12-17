@@ -2,7 +2,7 @@
 
 Port **KernelSU** terbaru ([tiann/KernelSU](https://github.com/tiann/KernelSU)) ke fork Samsung ([diabl0w/KernelSU](https://github.com/diabl0w/KernelSU)), dengan dukungan keamanan Samsung **RKP / KDP / DEFEX** dipertahankan.
 
-Rilis terbaru: **[samsung-v2.11](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.11)** — Manager 32820, ksud, ksuinit, dan **9 varian LKM** (android12-5.10 sampai android17-6.18) dalam satu paket universal. `libksud.so` memilih LKM yang sesuai KMI perangkat secara otomatis.
+Rilis terbaru: **[samsung-v2.12](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.12)** — Manager, ksud, ksuinit, dan **9 varian LKM** (android12-5.10 sampai android17-6.18) dalam satu paket universal. `libksud.so` memilih LKM yang sesuai KMI perangkat secara otomatis.
 
 ## Cara pakai
 

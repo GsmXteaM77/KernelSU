@@ -2,6 +2,22 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+## samsung-v2.12 — 2026-12-17
+
+### Diperbaiki
+
+- **Stages lock tidak lagi terwarisi daemon modul** (PR #13, #14): flock yang dipegang selama replay stage bisa terwarisi daemon modul/background subshell sehingga late-load/soft-reboot berikutnya diam-diam melewatkan stage (Morphe/YouTube rusak). Diganti mkdir lock `/data/adb/ksu/.stages.lock.d` dengan token `pid:boot_id:starttime`, reclaim lock basi terverifikasi, dan Drop hanya menghapus lock milik sendiri.
+- **Audit RKP/SELinux/syscall** (PR #13): refcount site RKP hanya dikurangi setelah restore berhasil, unhook via alias `.cfi_jt` diterima, static key tidak dimatikan bila restore gagal, `fake_status` SELinux tidak di-free saat fd masih terbuka, kegagalan dispatcher syscall tidak ditelan, late-load/soft-reboot punya lock re-entrancy, marker late-load hanya ditulis setelah stage kritis sukses, `wait_for_boot_completed` punya timeout.
+- **PRFM literal + SELinux hide exit race** (PR #14): `ksu_insn_is_pc_relative()` mengenali PRFM; `feature_set` menolak `-ENODEV` saat exit berjalan.
+- **KDP cred RO dilepas via jalur KDP dua kali** (`kernel/compat/kdp.c`, PR #14): `abort_creds()` pada cred RO menulis refcount terproteksi KDP; diganti `ksu_put_cred()` dua kali sesuai use-count awal 2.
+- **ksud batch8** (PR #14): `clean_trash` hanya menghapus trash dari boot berbeda (penanda boot-id), install/ensure binary atomik (temp+fsync+rename, validasi ukuran), update modul aman crash (flag sebelum swap, dir lama ke trash), waitsys fail-safe dengan barrier sebelum teardown dan timeout signal 1 15 detik.
+- **Label SELinux cacerts tmpfs** (PR #14): setelah metamodule mount, file cacerts berlabel `tmpfs` di-relabel ke `system_file` sehingga aplikasi bisa membacanya setelah soft reboot berulang (sebelumnya `avc denied`, trust anchor tidak ditemukan di Morphe/YouTube).
+
+### Diuji
+
+- CI hijau 17/17 di PR #13 dan #14 (clippy, rustfmt, clang-format, Manager, ksud, ksuinit, LKM 9 varian KMI).
+- Uji perangkat Samsung SM-X115 (Manager 32836): late-load via DirtyFrag, soft reboot 4x berturut-turut, Morphe/YouTube normal tanpa perbaikan manual, Zygisk Next dan modul normal.
+
 ## samsung-v2.11 — 2026-12-17
 
 ### Diperbaiki
