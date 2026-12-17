@@ -2,36 +2,36 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
-## samsung-v2.12 — 2026-12-17
+## [samsung-v2.12](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.12) — 2026-12-17
 
 ### Diperbaiki
 
-- **Stages lock tidak lagi terwarisi daemon modul** (PR #13, #14): flock yang dipegang selama replay stage bisa terwarisi daemon modul/background subshell sehingga late-load/soft-reboot berikutnya diam-diam melewatkan stage (Morphe/YouTube rusak). Diganti mkdir lock `/data/adb/ksu/.stages.lock.d` dengan token `pid:boot_id:starttime`, reclaim lock basi terverifikasi, dan Drop hanya menghapus lock milik sendiri.
-- **Audit RKP/SELinux/syscall** (PR #13): refcount site RKP hanya dikurangi setelah restore berhasil, unhook via alias `.cfi_jt` diterima, static key tidak dimatikan bila restore gagal, `fake_status` SELinux tidak di-free saat fd masih terbuka, kegagalan dispatcher syscall tidak ditelan, late-load/soft-reboot punya lock re-entrancy, marker late-load hanya ditulis setelah stage kritis sukses, `wait_for_boot_completed` punya timeout.
-- **PRFM literal + SELinux hide exit race** (PR #14): `ksu_insn_is_pc_relative()` mengenali PRFM; `feature_set` menolak `-ENODEV` saat exit berjalan.
-- **KDP cred RO dilepas via jalur KDP dua kali** (`kernel/compat/kdp.c`, PR #14): `abort_creds()` pada cred RO menulis refcount terproteksi KDP; diganti `ksu_put_cred()` dua kali sesuai use-count awal 2.
-- **ksud batch8** (PR #14): `clean_trash` hanya menghapus trash dari boot berbeda (penanda boot-id), install/ensure binary atomik (temp+fsync+rename, validasi ukuran), update modul aman crash (flag sebelum swap, dir lama ke trash), waitsys fail-safe dengan barrier sebelum teardown dan timeout signal 1 15 detik.
-- **Label SELinux cacerts tmpfs** (PR #14): setelah metamodule mount, file cacerts berlabel `tmpfs` di-relabel ke `system_file` sehingga aplikasi bisa membacanya setelah soft reboot berulang (sebelumnya `avc denied`, trust anchor tidak ditemukan di Morphe/YouTube).
+- **Stages lock tidak lagi terwarisi daemon modul** (PR [#13](https://github.com/GsmXteaM77/KernelSU/pull/13), [#14](https://github.com/GsmXteaM77/KernelSU/pull/14)): flock yang dipegang selama replay stage bisa terwarisi daemon modul/background subshell sehingga late-load/soft-reboot berikutnya diam-diam melewatkan stage (Morphe/YouTube rusak). Diganti mkdir lock `/data/adb/ksu/.stages.lock.d` dengan token `pid:boot_id:starttime`, reclaim lock basi terverifikasi, dan Drop hanya menghapus lock milik sendiri.
+- **Audit RKP/SELinux/syscall** (PR [#13](https://github.com/GsmXteaM77/KernelSU/pull/13)): refcount site RKP hanya dikurangi setelah restore berhasil, unhook via alias `.cfi_jt` diterima, static key tidak dimatikan bila restore gagal, `fake_status` SELinux tidak di-free saat fd masih terbuka, kegagalan dispatcher syscall tidak ditelan, late-load/soft-reboot punya lock re-entrancy, marker late-load hanya ditulis setelah stage kritis sukses, `wait_for_boot_completed` punya timeout.
+- **PRFM literal + SELinux hide exit race** (PR [#14](https://github.com/GsmXteaM77/KernelSU/pull/14)): `ksu_insn_is_pc_relative()` mengenali PRFM; `feature_set` menolak `-ENODEV` saat exit berjalan.
+- **KDP cred RO dilepas via jalur KDP dua kali** (`kernel/compat/kdp.c`, PR [#14](https://github.com/GsmXteaM77/KernelSU/pull/14)): `abort_creds()` pada cred RO menulis refcount terproteksi KDP; diganti `ksu_put_cred()` dua kali sesuai use-count awal 2.
+- **ksud batch8** (PR [#14](https://github.com/GsmXteaM77/KernelSU/pull/14)): `clean_trash` hanya menghapus trash dari boot berbeda (penanda boot-id), install/ensure binary atomik (temp+fsync+rename, validasi ukuran), update modul aman crash (flag sebelum swap, dir lama ke trash), waitsys fail-safe dengan barrier sebelum teardown dan timeout signal 1 15 detik.
+- **Label SELinux cacerts tmpfs** (PR [#14](https://github.com/GsmXteaM77/KernelSU/pull/14)): setelah metamodule mount, file cacerts berlabel `tmpfs` di-relabel ke `system_file` sehingga aplikasi bisa membacanya setelah soft reboot berulang (sebelumnya `avc denied`, trust anchor tidak ditemukan di Morphe/YouTube).
 
 ### Diuji
 
-- CI hijau 17/17 di PR #13 dan #14 (clippy, rustfmt, clang-format, Manager, ksud, ksuinit, LKM 9 varian KMI).
+- CI hijau 17/17 di PR [#13](https://github.com/GsmXteaM77/KernelSU/pull/13) dan [#14](https://github.com/GsmXteaM77/KernelSU/pull/14) (clippy, rustfmt, clang-format, Manager, ksud, ksuinit, LKM 9 varian KMI).
 - Uji perangkat Samsung SM-X115 (Manager 32836): late-load via DirtyFrag, soft reboot 4x berturut-turut, Morphe/YouTube normal tanpa perbaikan manual, Zygisk Next dan modul normal.
 
-## samsung-v2.11 — 2026-12-17
+## [samsung-v2.11](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.11) — 2026-12-17
 
 ### Diperbaiki
 
-- **Pin modul selama branch site RKP hidup** (`kernel/compat/rkp.c`, PR #10): tiap branch site yang terpasang memegang referensi modul dan baru melepasnya setelah restore berhasil, sehingga restore yang gagal tidak lagi meninggalkan branch ke teks modul yang sudah dibebaskan. `selinux_hide` kini mempertahankan pointer `orig_*` saat restore gagal supaya unhook bisa dicoba lagi.
-- **Late-load idempotent per boot** (`userspace/ksud`, PR #11): late-load yang sudah selesai di boot yang sama di-skip total (marker `/data/adb/ksu/.late_load_done` berisi boot id), tidak lagi me-replay stage script dan mount metamodule. Marker hilang/basi tetap menjalankan stage sebagai jalur pemulihan.
-- **Snapshot SELinux status memakai nilai capture asli** (`kernel/feature/selinux_hide.c`, PR #12): nilai `sequence`/`policyload` tidak lagi dipaksa 4/1; capture yang konsisten disajikan apa adanya, nilai paksa lama hanya fallback untuk capture tidak konsisten (mis. permissive).
+- **Pin modul selama branch site RKP hidup** (`kernel/compat/rkp.c`, PR [#10](https://github.com/GsmXteaM77/KernelSU/pull/10)): tiap branch site yang terpasang memegang referensi modul dan baru melepasnya setelah restore berhasil, sehingga restore yang gagal tidak lagi meninggalkan branch ke teks modul yang sudah dibebaskan. `selinux_hide` kini mempertahankan pointer `orig_*` saat restore gagal supaya unhook bisa dicoba lagi.
+- **Late-load idempotent per boot** (`userspace/ksud`, PR [#11](https://github.com/GsmXteaM77/KernelSU/pull/11)): late-load yang sudah selesai di boot yang sama di-skip total (marker `/data/adb/ksu/.late_load_done` berisi boot id), tidak lagi me-replay stage script dan mount metamodule. Marker hilang/basi tetap menjalankan stage sebagai jalur pemulihan.
+- **Snapshot SELinux status memakai nilai capture asli** (`kernel/feature/selinux_hide.c`, PR [#12](https://github.com/GsmXteaM77/KernelSU/pull/12)): nilai `sequence`/`policyload` tidak lagi dipaksa 4/1; capture yang konsisten disajikan apa adanya, nilai paksa lama hanya fallback untuk capture tidak konsisten (mis. permissive).
 
 ### Diuji
 
 - CI hijau di ketiga PR (15/15, 16/16, 15/15) termasuk LKM android16-6.12 dan Build Manager.
 - Uji perangkat Samsung SM-X115: PR Manager 32812, 32816, dan 32819 lolos (late-load, root, modul, satu soft reboot, Zygisk Next, Wi-Fi, Morphe). Late-load kedua terbukti langsung selesai tanpa replay. SELinux hide terverifikasi: aplikasi melihat sequence=4/policyload=1/enforcing=1, status asli kernel sequence=14/policyload=6/enforcing=1.
 
-## samsung-v2.10 — 2026-12-17
+## [samsung-v2.10](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.10) — 2026-12-17
 
 ### Diperbaiki
 
@@ -45,9 +45,9 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 ### Diubah
 
-- **Refactor upstream `6f02d301`** (tiann #4099): tanda KSU dipisahkan dari `TIF_SYSCALL_TRACEPOINT`. Konflik `tp_marker.c` mempertahankan `ksu_put_cred()` jalur KDP Samsung. Uji perangkat PR Manager 32808: aman semua (late-load, su, umount, Zygisk Next, Wi-Fi, Morphe, satu soft reboot).
+- **Refactor upstream `6f02d301`** (tiann [#4099](https://github.com/tiann/KernelSU/pull/4099)): tanda KSU dipisahkan dari `TIF_SYSCALL_TRACEPOINT`. Konflik `tp_marker.c` mempertahankan `ksu_put_cred()` jalur KDP Samsung. Uji perangkat PR Manager 32808: aman semua (late-load, su, umount, Zygisk Next, Wi-Fi, Morphe, satu soft reboot).
 
-## samsung-v2.9 — 2026-12-17
+## [samsung-v2.9](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.9) — 2026-12-17
 
 ### Diperbaiki
 
@@ -68,6 +68,6 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 - Refactor upstream tiann `6f02d301` (Separate KSU marks from TIF_SYSCALL_TRACEPOINT) sengaja belum diambil; akan jadi commit terpisah dengan uji perangkat sendiri.
 - Soft reboot kedua dalam satu sesi root masih bisa mentok logo/blank dan memaksa boot normal (root hilang). Lakukan satu soft reboot per sesi; tunggu 5 menit sebelum menyimpulkan bootloop.
 
-## samsung-v2.8
+## [samsung-v2.8](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.8)
 
 Rilis sebelumnya; lihat riwayat commit dan tag untuk detailnya.
