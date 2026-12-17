@@ -35,6 +35,35 @@ fn dump_process_info(label: &str) {
     );
 }
 
+const LATE_LOAD_DONE_MARKER: &str = "/data/adb/ksu/.late_load_done";
+
+fn current_boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// True when a previous late-load already ran to completion in this boot.
+/// The marker stores the boot id because /data/adb survives reboots while
+/// the late-loaded kernel module does not.
+fn late_load_already_done() -> bool {
+    let Some(boot_id) = current_boot_id() else {
+        return false;
+    };
+    std::fs::read_to_string(LATE_LOAD_DONE_MARKER)
+        .map(|s| s.trim() == boot_id)
+        .unwrap_or(false)
+}
+
+fn mark_late_load_done() {
+    if let Some(boot_id) = current_boot_id() {
+        if let Err(e) = std::fs::write(LATE_LOAD_DONE_MARKER, boot_id) {
+            warn!("write late-load marker failed: {e}");
+        }
+    }
+}
+
 pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Result<()> {
     utils::daemonize(false)?;
     info!("late-load command triggered!");
@@ -42,6 +71,14 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
 
     // 1. Check if KernelSU is already loaded
     if ksuinit::has_kernelsu() {
+        if late_load_already_done() {
+            // Re-running the stages would double-mount modules and replay
+            // service scripts; a completed late-load in this boot is final.
+            // If the marker is missing, a previous run died midway and the
+            // stages below are the recovery path, so fall through.
+            info!("late-load already completed in this boot, skipping");
+            return Ok(());
+        }
         info!("KernelSU already loaded, skip loading ko");
     } else {
         // 2. Detect current KMI version
@@ -136,6 +173,8 @@ pub fn run(package_name: &String, kmi: Option<String>, allow_shell: bool) -> Res
 
     // 13. Execute boot-completed stage scripts (non-blocking)
     init_event::run_stage("boot-completed", ScriptWait::NoWait);
+
+    mark_late_load_done();
 
     // 14. Restart Manager so it gets a fresh ksu fd from the newly loaded kernel module
     info!("Restarting KernelSU Manager {package_name}...");
