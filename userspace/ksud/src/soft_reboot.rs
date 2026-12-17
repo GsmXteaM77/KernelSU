@@ -186,7 +186,8 @@ pub fn soft_reboot() -> Result<()> {
 
     // Hold the shared stages lock for the whole replay so a concurrent
     // late-load or second soft-reboot cannot replay the stages at the
-    // same time. Released on `_exit` below.
+    // same time. `_exit` below skips Drop, but the lock records this
+    // pid and the next run reclaims it once the pid is dead.
     let Some(_stages_lock) = try_acquire_stages_lock("soft-reboot")? else {
         return Ok(());
     };

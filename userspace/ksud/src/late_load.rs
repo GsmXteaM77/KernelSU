@@ -4,7 +4,6 @@ use rustix::cstr;
 use std::{
     fs::{File, OpenOptions},
     io::Write,
-    os::fd::AsRawFd,
     path::Path,
     process::Command,
     time::Instant,
@@ -43,12 +42,40 @@ fn dump_process_info(label: &str) {
 }
 
 const LATE_LOAD_DONE_MARKER: &str = "/data/adb/ksu/.late_load_done";
-const STAGES_LOCK_PATH: &str = "/data/adb/ksu/.stages.lock";
+const STAGES_LOCK_DIR: &str = "/data/adb/ksu/.stages.lock.d";
 
-/// RAII guard for the shared stages lock. Dropping it closes the file,
-/// which releases the flock; process exit (including `_exit`) does too.
+/// RAII guard for the shared stages lock; dropping it removes the lock
+/// directory. This is deliberately a mkdir lock, not flock: stage scripts
+/// spawn long-lived daemons and background subshells that inherit open
+/// fds, so an flock held across stage replay can stay held forever by a
+/// module daemon and every later late-load/soft-reboot would silently
+/// skip its stages. A lock directory is only owned by the pid recorded
+/// inside it, and a dead owner's lock is reclaimed.
 pub struct StagesLock {
-    _file: File,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for StagesLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn stages_lock_owner_alive(dir: &Path) -> Option<bool> {
+    let pid: i32 = std::fs::read_to_string(dir.join("owner"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if pid <= 0 {
+        return Some(false);
+    }
+    // kill(pid, 0): 0 = alive, EPERM = alive but not ours, ESRCH = dead.
+    let ret = unsafe { libc::kill(pid, 0) };
+    if ret == 0 {
+        return Some(true);
+    }
+    Some(std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
 /// Try to take the lock shared by late-load and soft-reboot stage replays.
@@ -59,29 +86,52 @@ pub struct StagesLock {
 /// queueing up a stale replay behind the first. Returns `Ok(None)` when
 /// another stages run already holds the lock.
 pub fn try_acquire_stages_lock(owner: &str) -> Result<Option<StagesLock>> {
-    if let Some(parent) = Path::new(STAGES_LOCK_PATH).parent() {
+    let dir = Path::new(STAGES_LOCK_DIR);
+    if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(STAGES_LOCK_PATH)
-        .with_context(|| format!("failed to open stages lock {STAGES_LOCK_PATH}"))?;
-    let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if ret == 0 {
-        return Ok(Some(StagesLock { _file: file }));
+    for attempt in 0..2 {
+        match std::fs::create_dir(dir) {
+            Ok(()) => {
+                let pid = std::process::id();
+                if let Err(e) = std::fs::write(dir.join("owner"), pid.to_string()) {
+                    warn!("{owner}: failed to record stages lock owner: {e}");
+                }
+                return Ok(Some(StagesLock {
+                    dir: dir.to_path_buf(),
+                }));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                match stages_lock_owner_alive(dir) {
+                    Some(true) => {
+                        warn!(
+                            "{owner}: another late-load/soft-reboot stages run is already \
+                             in progress ({STAGES_LOCK_DIR} held), skipping"
+                        );
+                        return Ok(None);
+                    }
+                    Some(false) if attempt == 0 => {
+                        // Owner died without releasing (crash/_exit):
+                        // reclaim by renaming aside first so two
+                        // reclaimers cannot both delete a fresh lock.
+                        let trash = dir.with_extension(format!("stale.{}", std::process::id()));
+                        if std::fs::rename(dir, &trash).is_ok() {
+                            let _ = std::fs::remove_dir_all(&trash);
+                            continue;
+                        }
+                        return Ok(None);
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("failed to create stages lock {STAGES_LOCK_DIR}"));
+            }
+        }
     }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        warn!(
-            "{owner}: another late-load/soft-reboot stages run is already in progress \
-             ({STAGES_LOCK_PATH} held), skipping"
-        );
-        return Ok(None);
-    }
-    Err(err).with_context(|| format!("failed to lock {STAGES_LOCK_PATH}"))
+    Ok(None)
 }
 
 fn current_boot_id() -> Option<String> {
