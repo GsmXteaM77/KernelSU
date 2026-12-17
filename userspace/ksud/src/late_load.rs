@@ -45,37 +45,90 @@ const LATE_LOAD_DONE_MARKER: &str = "/data/adb/ksu/.late_load_done";
 const STAGES_LOCK_DIR: &str = "/data/adb/ksu/.stages.lock.d";
 
 /// RAII guard for the shared stages lock; dropping it removes the lock
-/// directory. This is deliberately a mkdir lock, not flock: stage scripts
-/// spawn long-lived daemons and background subshells that inherit open
-/// fds, so an flock held across stage replay can stay held forever by a
-/// module daemon and every later late-load/soft-reboot would silently
-/// skip its stages. A lock directory is only owned by the pid recorded
-/// inside it, and a dead owner's lock is reclaimed.
+/// directory, but only if it is still ours. This is deliberately a mkdir
+/// lock, not flock: stage scripts spawn long-lived daemons and background
+/// subshells that inherit open fds, so an flock held across stage replay
+/// can stay held forever by a module daemon and every later
+/// late-load/soft-reboot would silently skip its stages. A lock directory
+/// is owned by the token recorded inside it (pid + boot id + process
+/// start time, so pid reuse and stale locks from a previous boot are
+/// recognised), and a dead owner's lock is reclaimed.
 pub struct StagesLock {
     dir: std::path::PathBuf,
+    token: String,
 }
 
 impl Drop for StagesLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // Only remove the lock if it still carries our token; if it was
+        // reclaimed and recreated by someone else, it is theirs now.
+        if read_lock_token(&self.dir).as_deref() == Some(self.token.as_str()) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
+fn process_start_time(pid: i32) -> Option<String> {
+    // /proc/<pid>/stat field 22 (starttime); comm in parens may contain
+    // spaces/parens, so split after the last ')'.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    // Fields after comm start at field 3, so starttime (22) is index 19.
+    after_comm.split_whitespace().nth(19).map(str::to_string)
+}
+
+fn own_lock_token() -> String {
+    let pid = std::process::id();
+    let boot_id = current_boot_id().unwrap_or_default();
+    let start = process_start_time(pid as i32).unwrap_or_default();
+    format!("{pid}:{boot_id}:{start}")
+}
+
+fn read_lock_token(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("owner"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Some(true) = owner alive, Some(false) = stale, None = owner not
+/// recorded (yet). A token from another boot or with a mismatched start
+/// time is stale even if the pid currently exists (pid reuse).
 fn stages_lock_owner_alive(dir: &Path) -> Option<bool> {
-    let pid: i32 = std::fs::read_to_string(dir.join("owner"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
+    let token = read_lock_token(dir)?;
+    let mut parts = token.splitn(3, ':');
+    let pid: i32 = parts.next()?.parse().ok()?;
     if pid <= 0 {
+        return Some(false);
+    }
+    if let Some(boot_id) = parts.next()
+        && !boot_id.is_empty()
+        && current_boot_id().is_some_and(|current| current != boot_id)
+    {
         return Some(false);
     }
     // kill(pid, 0): 0 = alive, EPERM = alive but not ours, ESRCH = dead.
     let ret = unsafe { libc::kill(pid, 0) };
-    if ret == 0 {
-        return Some(true);
+    if ret != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM) {
+        return Some(false);
     }
-    Some(std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+    if let Some(start) = parts.next()
+        && !start.is_empty()
+        && process_start_time(pid).is_some_and(|current| current != start)
+    {
+        return Some(false);
+    }
+    Some(true)
+}
+
+fn lock_dir_is_old(dir: &Path) -> bool {
+    // An ownerless lock older than a few seconds is a creator that died
+    // between mkdir and writing the owner, not one still starting up.
+    std::fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(10))
 }
 
 /// Try to take the lock shared by late-load and soft-reboot stage replays.
@@ -94,36 +147,58 @@ pub fn try_acquire_stages_lock(owner: &str) -> Result<Option<StagesLock>> {
     for attempt in 0..2 {
         match std::fs::create_dir(dir) {
             Ok(()) => {
-                let pid = std::process::id();
-                if let Err(e) = std::fs::write(dir.join("owner"), pid.to_string()) {
-                    warn!("{owner}: failed to record stages lock owner: {e}");
+                let token = own_lock_token();
+                if let Err(e) = std::fs::write(dir.join("owner"), &token) {
+                    // A lock without a recorded owner would block every
+                    // later run forever; fail instead of holding it.
+                    let _ = std::fs::remove_dir_all(dir);
+                    return Err(e)
+                        .with_context(|| format!("{owner}: failed to record stages lock owner"));
                 }
                 return Ok(Some(StagesLock {
                     dir: dir.to_path_buf(),
+                    token,
                 }));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                match stages_lock_owner_alive(dir) {
-                    Some(true) => {
-                        warn!(
-                            "{owner}: another late-load/soft-reboot stages run is already \
-                             in progress ({STAGES_LOCK_DIR} held), skipping"
-                        );
-                        return Ok(None);
-                    }
-                    Some(false) if attempt == 0 => {
-                        // Owner died without releasing (crash/_exit):
-                        // reclaim by renaming aside first so two
-                        // reclaimers cannot both delete a fresh lock.
-                        let trash = dir.with_extension(format!("stale.{}", std::process::id()));
-                        if std::fs::rename(dir, &trash).is_ok() {
-                            let _ = std::fs::remove_dir_all(&trash);
-                            continue;
-                        }
-                        return Ok(None);
-                    }
-                    _ => return Ok(None),
+                let observed_token = read_lock_token(dir);
+                let stale = match stages_lock_owner_alive(dir) {
+                    Some(true) => false,
+                    Some(false) => true,
+                    // Owner not recorded yet: only reclaim once the
+                    // directory is old enough that its creator must
+                    // have died before writing it.
+                    None => lock_dir_is_old(dir),
+                };
+                if !stale {
+                    warn!(
+                        "{owner}: another late-load/soft-reboot stages run is already \
+                         in progress ({STAGES_LOCK_DIR} held), skipping"
+                    );
+                    return Ok(None);
                 }
+                if attempt > 0 {
+                    return Ok(None);
+                }
+                // Owner died without releasing (crash/_exit): reclaim by
+                // renaming aside, then verify the renamed lock is the
+                // stale one we observed. If another reclaimer already
+                // replaced it with a fresh lock, put that lock back and
+                // skip instead of stealing it.
+                let trash = dir.with_extension(format!("stale.{}", std::process::id()));
+                if std::fs::rename(dir, &trash).is_err() {
+                    return Ok(None);
+                }
+                if read_lock_token(&trash) != observed_token {
+                    if !dir.exists() {
+                        let _ = std::fs::rename(&trash, dir);
+                    } else {
+                        let _ = std::fs::remove_dir_all(&trash);
+                    }
+                    warn!("{owner}: stages lock changed while reclaiming, skipping");
+                    return Ok(None);
+                }
+                let _ = std::fs::remove_dir_all(&trash);
             }
             Err(e) => {
                 return Err(e)

@@ -110,7 +110,8 @@ static bool ksu_insn_is_pc_relative(u32 insn)
            ((insn & 0x7C000000u) == 0x14000000u) || /* B / BL */
            ((insn & 0xFE000000u) == 0x54000000u) || /* B.cond / BC.cond */
            ((insn & 0x7E000000u) == 0x34000000u) || /* CBZ / CBNZ */
-           ((insn & 0x7E000000u) == 0x36000000u); /* TBZ / TBNZ */
+           ((insn & 0x7E000000u) == 0x36000000u) || /* TBZ / TBNZ */
+           ((insn & 0xFF000000u) == 0xD8000000u); /* PRFM literal */
 }
 
 static struct ksu_branch_site *ksu_find_site(void *fn)

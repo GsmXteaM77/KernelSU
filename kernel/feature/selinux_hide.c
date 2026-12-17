@@ -41,6 +41,7 @@
 static DEFINE_MUTEX(selinux_hide_mutex);
 static bool ksu_selinux_hide_enabled __read_mostly = false;
 static bool ksu_selinux_hide_running __read_mostly = false;
+static bool ksu_selinux_hide_exiting = false;
 static bool ksu_selinux_hide_keep_backup __read_mostly = false;
 
 enum sel_inos {
@@ -730,6 +731,10 @@ static int selinux_hide_feature_set(u64 value)
     int ret = 0;
     pr_info("selinux_hide: set to %d\n", enable);
     mutex_lock(&selinux_hide_mutex);
+    if (ksu_selinux_hide_exiting) {
+        mutex_unlock(&selinux_hide_mutex);
+        return -ENODEV;
+    }
     if (enable) {
         if (!ksu_selinux_hide_running) {
             ret = ksu_selinux_hide_enable();
@@ -841,7 +846,12 @@ void __init ksu_selinux_hide_init()
 
 void __exit ksu_selinux_hide_exit()
 {
+    // Unregister first so no new feature_set can start, then mark
+    // exiting under the mutex so a setter already blocked on it cannot
+    // re-enable hooks while we unhook below.
+    ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
     mutex_lock(&selinux_hide_mutex);
+    ksu_selinux_hide_exiting = true;
     ksu_selinux_hide_enabled = false;
     if (ksu_selinux_hide_running) {
         ksu_selinux_hide_disable();
@@ -850,7 +860,6 @@ void __exit ksu_selinux_hide_exit()
         ksu_selinux_hide_unhook();
     }
     mutex_unlock(&selinux_hide_mutex);
-    ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
     /*
      * Deliberately leak the fake_status page: already-open status fds
      * keep it in filp->private_data and mmap it with no refcount we can
