@@ -20,7 +20,7 @@ Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash has
 - Tanda tangan Manager rilis ini milik GsmXteaM; uninstall Manager lama bila konflik tanda tangan.
 - Pengguna samsung-v2.3 perlu update manual sekali ke v2.4 atau lebih baru; setelah itu update checker menunjuk repo ini.
 - Soft reboot teruji berulang (4x) di SM-X115 pada samsung-v2.12; tetap tunggu prosesnya selesai sebelum menyimpulkan bootloop.
-- Riwayat perubahan lengkap ada di [CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md).
+- Riwayat perubahan lengkap ada di [CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.12).
 - Root selalu berisiko: backup data, pahami risiko Knox/bootloop, dan gunakan hanya di perangkat milikmu sendiri.
 
 ## Kredit

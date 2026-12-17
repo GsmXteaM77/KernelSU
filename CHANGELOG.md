@@ -2,6 +2,8 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+<a id="samsung-v2.12"></a>
+
 ## [samsung-v2.12](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.12) — 2026-12-17
 
 ### Diperbaiki
@@ -18,6 +20,8 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 - CI hijau 17/17 di PR [#13](https://github.com/GsmXteaM77/KernelSU/pull/13) dan [#14](https://github.com/GsmXteaM77/KernelSU/pull/14) (clippy, rustfmt, clang-format, Manager, ksud, ksuinit, LKM 9 varian KMI).
 - Uji perangkat Samsung SM-X115 (Manager 32836): late-load via DirtyFrag, soft reboot 4x berturut-turut, Morphe/YouTube normal tanpa perbaikan manual, Zygisk Next dan modul normal.
 
+<a id="samsung-v2.11"></a>
+
 ## [samsung-v2.11](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.11) — 2026-12-17
 
 ### Diperbaiki
@@ -30,6 +34,8 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 - CI hijau di ketiga PR (15/15, 16/16, 15/15) termasuk LKM android16-6.12 dan Build Manager.
 - Uji perangkat Samsung SM-X115: PR Manager 32812, 32816, dan 32819 lolos (late-load, root, modul, satu soft reboot, Zygisk Next, Wi-Fi, Morphe). Late-load kedua terbukti langsung selesai tanpa replay. SELinux hide terverifikasi: aplikasi melihat sequence=4/policyload=1/enforcing=1, status asli kernel sequence=14/policyload=6/enforcing=1.
+
+<a id="samsung-v2.10"></a>
 
 ## [samsung-v2.10](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.10) — 2026-12-17
 
@@ -46,6 +52,8 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 ### Diubah
 
 - **Refactor upstream `6f02d301`** (tiann [#4099](https://github.com/tiann/KernelSU/pull/4099)): tanda KSU dipisahkan dari `TIF_SYSCALL_TRACEPOINT`. Konflik `tp_marker.c` mempertahankan `ksu_put_cred()` jalur KDP Samsung. Uji perangkat PR Manager 32808: aman semua (late-load, su, umount, Zygisk Next, Wi-Fi, Morphe, satu soft reboot).
+
+<a id="samsung-v2.9"></a>
 
 ## [samsung-v2.9](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.9) — 2026-12-17
 
@@ -67,6 +75,8 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 - Refactor upstream tiann `6f02d301` (Separate KSU marks from TIF_SYSCALL_TRACEPOINT) sengaja belum diambil; akan jadi commit terpisah dengan uji perangkat sendiri.
 - Soft reboot kedua dalam satu sesi root masih bisa mentok logo/blank dan memaksa boot normal (root hilang). Lakukan satu soft reboot per sesi; tunggu 5 menit sebelum menyimpulkan bootloop.
+
+<a id="samsung-v2.8"></a>
 
 ## [samsung-v2.8](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.8)
 
