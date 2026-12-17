@@ -72,7 +72,7 @@ pub fn restorecon() -> Result<()> {
 /// tmpfs/unlabeled label are touched, so a stock APEX dir is unchanged.
 pub fn fix_cacerts_labels() {
     let mut dirs = vec![std::path::PathBuf::from("/system/etc/security/cacerts")];
-    if let Ok(entries) = std::fs::read_dir("/apex") {
+    if let std::result::Result::Ok(entries) = std::fs::read_dir("/apex") {
         for entry in entries.flatten() {
             if entry
                 .file_name()
@@ -84,12 +84,12 @@ pub fn fix_cacerts_labels() {
         }
     }
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let std::result::Result::Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if let Ok(con) = lgetfilecon(&path)
+            if let std::result::Result::Ok(con) = lgetfilecon(&path)
                 && (con.starts_with("u:object_r:tmpfs:") || con == UNLABEL_CON)
             {
                 let _ = lsetfilecon(&path, SYSTEM_CON);
