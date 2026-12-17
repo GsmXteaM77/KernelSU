@@ -511,8 +511,7 @@ static void initialize_fake_status()
          * above.
          */
         bool captured_consistent = new_status->enforcing && new_status->policyload >= 1 &&
-                                   !(new_status->sequence & 1) &&
-                                   new_status->sequence >= 2 * new_status->policyload;
+                                   !(new_status->sequence & 1) && new_status->sequence >= 2 * new_status->policyload;
 
         if (!captured_consistent) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
