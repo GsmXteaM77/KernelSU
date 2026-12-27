@@ -43,7 +43,6 @@
 #include <linux/fs.h>
 #include <linux/fcntl.h>
 #include <linux/fs_struct.h>
-#include <linux/openat2.h>
 #include <linux/kdev_t.h>
 #include <linux/limits.h>
 #include <linux/list.h>
@@ -932,7 +931,13 @@ long __nocfi ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs)
  * original syscall untouched. */
 long __nocfi ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs)
 {
-    struct open_how how;
+    /* UAPI struct open_how layout, defined locally: <linux/openat2.h>
+     * is not present in every KMI's DDK headers (5.10). */
+    struct {
+        u64 flags;
+        u64 mode;
+        u64 resolve;
+    } how;
     long ret;
 
     if (susfs_open_redirect_active() && PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
@@ -1041,7 +1046,12 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
     if (kind == 3) {
         /* Rule format: "<source> <target>", both absolute paths, no
          * spaces inside a path. */
-        char *sep = strpbrk(buf, " \t");
+        char *sep = buf;
+
+        while (*sep && *sep != ' ' && *sep != '\t')
+            sep++;
+        if (!*sep)
+            sep = NULL;
 
         if (!sep)
             return -EINVAL;
