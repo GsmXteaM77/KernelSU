@@ -72,7 +72,7 @@ impl FeatureId {
                 "Shell SU ADB Only - when shell is granted root, additionally require the process to be spawned by adbd or a KernelSU root process (ksu domain)"
             }
             Self::Susfs => {
-                "SusFS - hide sus_path and sus_mount entries from apps, including directory listings; sus_kstat spoofs stat metadata (sub-toggle, default OFF)"
+                "SusFS - hide sus_path and sus_mount entries from apps, including directory listings; sus_kstat spoofs stat metadata and open_redirect redirects opens (sub-toggles, default OFF)"
             }
         }
     }

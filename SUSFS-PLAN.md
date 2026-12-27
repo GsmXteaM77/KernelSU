@@ -207,7 +207,7 @@ dan perubahan di sana wajib batch tersendiri.
   /proc vs supercall), dan rilis samsung-v2.13 + changelog yang
   menunggu keputusan sesudah Batch B.
 
-## Batch C — sus_kstat (2026-12-27, terimplementasi, menunggu uji perangkat)
+## Batch C — sus_kstat (2026-12-27, terverifikasi di perangkat)
 - Fitur pertama Batch C sesuai urutan plan: sus_kstat. Sub-toggle sendiri
   `kstat=1` via `/proc/susfs_kstat` (pola sama seperti hide_mounts,
   default OFF, hanya aktif bila toggle utama SusFS ON); aturan path
@@ -231,6 +231,41 @@ dan perubahan di sana wajib batch tersendiri.
   (sama seperti listing filter).
 - Logika penulisan ulang teruji userspace dengan layout struct stat
   arm64 (128 byte) dan statx (256 byte): konsistensi antar-struct
-  PASS. Gerbang berikutnya: CI hijau + uji SM-X115 paket test3
-  (baseline asli, sesudah aturan+sub-toggle nilai palsu dari aplikasi,
-  root asli, sub-toggle OFF kembali asli).
+  PASS.
+- Gerbang uji perangkat sus_kstat lolos 2026-12-27 di SM-X115
+  (DirtyFrag late-load, Manager PR 32860), commit branch `susfs`
+  088dad19, CI Build Manager run 52134965995 hijau: paket test3
+  PASS=16 FAIL=0 SKIP=0 — baseline metadata asli, aplikasi menerima
+  metadata palsu konsisten stat/statx/fstat, root tetap asli,
+  sub-toggle OFF mengembalikan metadata asli, dan semua cek Batch B
+  tetap lolos. sus_kstat dengan ini terverifikasi di perangkat
+  (Final Fix untuk fitur ini).
+
+## Batch C — open_redirect (2026-12-27, terimplementasi, menunggu uji perangkat)
+- Fitur kedua Batch C: aplikasi uid >= 10000 yang membuka path sumber
+  terdaftar lewat openat/openat2 menerima fd berkas target pengganti;
+  root membuka sumber asli. Sub-toggle sendiri `open_redirect=1` via
+  `/proc/susfs_open_redirect` (default OFF, hanya aktif bila toggle
+  utama SusFS ON); aturan satu per baris format `<sumber> <target>`,
+  keduanya path absolut tanpa spasi. Sumber yang sama didaftarkan ulang
+  mengganti targetnya.
+- Mekanisme: tanpa patch teks kernel. Hook openat/openat2 di syscall
+  dispatcher yang sama; pencocokan path persis (bukan prefix direktori)
+  pertama secara tekstual (dirfd/cwd digabung, `.`/`..` dilipat, sumber
+  yang belum ada pun bisa dialihkan, mis. dengan O_CREAT), lalu path
+  kanonis kern_path (symlink diikuti kecuali O_NOFOLLOW) agar membuka
+  symlink ke sumber ikut teralihkan. Target dibuka filp_open dengan
+  kredensial pemanggil sendiri (cek izin/SELinux persis seperti membuka
+  target langsung) + get_unused_fd_flags/fd_install — API yang sudah
+  dipakai modul ini (sucompat, supercall). O_CLOEXEC diteruskan ke
+  alokasi fd; O_CREAT/O_TRUNC/O_APPEND/O_DIRECTORY/O_PATH/O_NOFOLLOW
+  berlaku pada target. Flags tak dikenal, mode akses invalid, O_TMPFILE,
+  dan openat2 dengan resolve restriction/ukuran tak lazim menjalankan
+  syscall asli. Sesudah aturan cocok, error membuka target dikembalikan
+  apa adanya (tidak fail-open ke sumber, agar berkas sumber tidak
+  bocor); kegagalan alokasi internal sebelum cocok fail-open.
+- Aplikasi 32-bit tidak terjangkau dispatcher (sama seperti fitur
+  sebelumnya). Gerbang berikutnya: CI hijau + uji SM-X115 paket test4
+  (baseline isi asli, sesudah aturan aplikasi membaca isi target, root
+  isi asli, sub-toggle OFF isi asli lagi, cek Batch B + sus_kstat tetap
+  lolos).

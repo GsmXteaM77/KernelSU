@@ -17,6 +17,11 @@
  * - Rules are added at runtime via /proc/susfs_path and /proc/susfs_mount
  *   (root only). Nothing is hidden until the feature toggle is turned ON
  *   and rules exist.
+ * - Batch C open_redirect: openat/openat2 of a registered source path
+ *   by an app uid opens the registered target instead (filp_open with
+ *   the caller's own credentials + fd_install; no kernel text patched).
+ *   Sub-toggle open_redirect=1 via /proc/susfs_open_redirect, default
+ *   OFF, only while the main SusFS toggle is ON; root opens the source.
  * - Batch C sus_kstat: stat/statx/fstat results for registered paths are
  *   rewritten in the user buffer after the original syscall, from the
  *   same dispatcher (newfstatat is chained after sucompat in
@@ -37,6 +42,8 @@
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/fcntl.h>
+#include <linux/fs_struct.h>
+#include <linux/openat2.h>
 #include <linux/kdev_t.h>
 #include <linux/limits.h>
 #include <linux/list.h>
@@ -71,6 +78,7 @@ static DEFINE_STATIC_KEY_FALSE(ksu_susfs_key);
 static bool susfs_hook_installed;
 static bool susfs_hide_mounts;
 static bool susfs_kstat_enabled;
+static bool susfs_open_redirect_enabled;
 
 struct susfs_rule {
     struct list_head list;
@@ -80,10 +88,19 @@ struct susfs_rule {
 static LIST_HEAD(susfs_path_rules);
 static LIST_HEAD(susfs_mount_rules);
 static LIST_HEAD(susfs_kstat_rules);
+
+struct susfs_redirect_rule {
+    struct list_head list;
+    char source[SUSFS_MAX_PATH];
+    char target[SUSFS_MAX_PATH];
+};
+
+static LIST_HEAD(susfs_redirect_rules);
 static DEFINE_SPINLOCK(susfs_rules_lock);
 static unsigned int susfs_path_count;
 static unsigned int susfs_mount_count;
 static unsigned int susfs_kstat_count;
+static unsigned int susfs_redirect_count;
 
 bool ksu_susfs_enabled(void)
 {
@@ -660,6 +677,307 @@ long __nocfi ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs)
     return ret;
 }
 
+/*
+ * open_redirect (Batch C, second feature).
+ *
+ * An app uid (>= 10000) opening a registered source path with
+ * openat/openat2 instead receives an fd for the registered target,
+ * opened with the caller's own credentials, so target permission and
+ * SELinux checks are exactly those of opening the target directly.
+ * Root (uid < 10000), main toggle OFF, sub-toggle OFF, or no matching
+ * rule: the original syscall runs untouched.
+ *
+ * Matching is exact-path only (no parent-directory prefix): first the
+ * textual absolute path (dirfd/cwd joined, "." and ".." collapsed),
+ * which also redirects a not-yet-existing source (e.g. with O_CREAT);
+ * if that does not match, the canonical path via kern_path (symlinks
+ * followed unless O_NOFOLLOW), so opening a symlink to the source is
+ * redirected too. Once a rule matches, errors from opening the target
+ * are returned honestly (never fail-open to the source, which would
+ * leak the very file being redirected). Internal allocation failures
+ * before a match fail open to the original syscall.
+ *
+ * Mechanism: filp_open + get_unused_fd_flags + fd_install, all already
+ * used elsewhere in this module (sucompat, supercall), so they are
+ * available to LKM builds on the CI KMIs. No kernel text is patched,
+ * so the Samsung RKP/PXN hazards do not apply. Flags are validated
+ * before redirecting; anything unrecognised, O_TMPFILE, an invalid
+ * access mode, or openat2 resolve restrictions run the original
+ * syscall so the kernel produces its usual error/semantics.
+ */
+static bool susfs_open_redirect_active(void)
+{
+    bool active;
+
+    if (!ksu_susfs_enabled() || !susfs_open_redirect_enabled || current_uid().val < 10000)
+        return false;
+    spin_lock(&susfs_rules_lock);
+    active = susfs_redirect_count > 0;
+    spin_unlock(&susfs_rules_lock);
+    return active;
+}
+
+/* Copy the target for an exact source match into @target. */
+static bool susfs_redirect_lookup(const char *source, char *target)
+{
+    struct susfs_redirect_rule *rule;
+    bool found = false;
+
+    spin_lock(&susfs_rules_lock);
+    list_for_each_entry (rule, &susfs_redirect_rules, list) {
+        if (!strcmp(rule->source, source)) {
+            memcpy(target, rule->target, SUSFS_MAX_PATH);
+            found = true;
+            break;
+        }
+    }
+    spin_unlock(&susfs_rules_lock);
+    return found;
+}
+
+/* Collapse "//", "." and ".." components of an absolute path in place.
+ * ".." at the root stays at the root, as in pathname resolution. */
+static void susfs_normalize_path(char *path)
+{
+    char *read = path, *write = path;
+
+    while (*read) {
+        char *comp;
+        size_t len;
+
+        while (*read == '/')
+            read++;
+        if (!*read)
+            break;
+        comp = read;
+        while (*read && *read != '/')
+            read++;
+        len = read - comp;
+        if (len == 1 && comp[0] == '.')
+            continue;
+        if (len == 2 && comp[0] == '.' && comp[1] == '.') {
+            /* Pop the last written component, if any. */
+            while (write > path && write[-1] != '/')
+                write--;
+            if (write > path)
+                write--; /* drop the '/' before it */
+            continue;
+        }
+        *write++ = '/';
+        memmove(write, comp, len);
+        write += len;
+    }
+    if (write == path)
+        *write++ = '/';
+    *write = '\0';
+}
+
+/* Textual absolute path of dirfd+pathname (no existence requirement),
+ * or NULL (fail open). Caller kfrees. */
+static char *susfs_textual_abs_path(int dirfd, const char __user *pathname)
+{
+    char *buf, *name, *joined;
+    long nlen;
+
+    if (!pathname)
+        return NULL;
+    name = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!name)
+        return NULL;
+    nlen = strncpy_from_user(name, pathname, PATH_MAX);
+    if (nlen <= 0 || nlen >= PATH_MAX) {
+        kfree(name);
+        return NULL;
+    }
+    if (name[0] == '/') {
+        susfs_normalize_path(name);
+        return name;
+    }
+
+    buf = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!buf) {
+        kfree(name);
+        return NULL;
+    }
+    if (dirfd == AT_FDCWD) {
+        struct path pwd;
+        char *dir;
+
+        get_fs_pwd(current->fs, &pwd);
+        dir = d_path(&pwd, buf, PATH_MAX);
+        path_put(&pwd);
+        if (IS_ERR(dir)) {
+            kfree(buf);
+            kfree(name);
+            return NULL;
+        }
+        memmove(buf, dir, strlen(dir) + 1);
+    } else {
+        struct file *file = fget(dirfd);
+        char *dir;
+
+        if (!file) {
+            kfree(buf);
+            kfree(name);
+            return NULL;
+        }
+        dir = d_path(&file->f_path, buf, PATH_MAX);
+        fput(file);
+        if (IS_ERR(dir)) {
+            kfree(buf);
+            kfree(name);
+            return NULL;
+        }
+        memmove(buf, dir, strlen(dir) + 1);
+    }
+    {
+        size_t len = strlen(buf);
+
+        if (len > 10 && !strcmp(buf + len - 10, " (deleted)"))
+            buf[len - 10] = '\0';
+    }
+    joined = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!joined || snprintf(joined, PATH_MAX, "%s/%s", buf, name) >= PATH_MAX) {
+        kfree(joined);
+        kfree(buf);
+        kfree(name);
+        return NULL;
+    }
+    kfree(buf);
+    kfree(name);
+    susfs_normalize_path(joined);
+    return joined;
+}
+
+#define SUSFS_OPEN_ALLOWED_FLAGS                                                                                       \
+    (O_ACCMODE | O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_APPEND | O_NONBLOCK | O_DSYNC | O_FASYNC | O_DIRECT |       \
+     O_LARGEFILE | O_DIRECTORY | O_NOFOLLOW | O_NOATIME | O_CLOEXEC | O_SYNC | O_PATH)
+
+/* Returns true when @ret holds the final result (redirected fd or an
+ * honest target-open error); false means run the original syscall. */
+static bool susfs_try_open_redirect(int dirfd, const char __user *pathname, int flags, umode_t mode, long *ret)
+{
+    char target[SUSFS_MAX_PATH];
+    char *source;
+    struct file *file;
+    int fd;
+
+    if (!susfs_open_redirect_active())
+        return false;
+    if ((flags & O_ACCMODE) == 3 || (flags & ~SUSFS_OPEN_ALLOWED_FLAGS))
+        return false; /* let the kernel report its usual error; this
+                       * also excludes O_TMPFILE (needs a directory) */
+
+    source = susfs_textual_abs_path(dirfd, pathname);
+    if (!source)
+        return false;
+    if (!susfs_redirect_lookup(source, target)) {
+        /* No textual match: try the canonical path so a symlink (or a
+         * symlinked parent) pointing at the source still redirects. */
+        struct path path;
+        char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+        bool match = false;
+
+        if (buf && !kern_path(source, (flags & O_NOFOLLOW) ? 0 : LOOKUP_FOLLOW, &path)) {
+            char *resolved = d_path(&path, buf, PATH_MAX);
+
+            if (!IS_ERR(resolved)) {
+                size_t len = strlen(resolved);
+
+                if (len > 10 && !strcmp(resolved + len - 10, " (deleted)"))
+                    resolved[len - 10] = '\0';
+                match = susfs_redirect_lookup(resolved, target);
+            }
+            path_put(&path);
+        }
+        kfree(buf);
+        if (!match) {
+            kfree(source);
+            return false;
+        }
+    }
+    kfree(source);
+
+    /* Matched: open the target with the caller's credentials. Errors
+     * are returned as-is; never fall back to the source. */
+    fd = get_unused_fd_flags(flags & O_CLOEXEC);
+    if (fd < 0) {
+        *ret = fd;
+        return true;
+    }
+    file = filp_open(target, flags & ~O_CLOEXEC, mode);
+    if (IS_ERR(file)) {
+        put_unused_fd(fd);
+        *ret = PTR_ERR(file);
+        return true;
+    }
+    fd_install(fd, file);
+    *ret = fd;
+    return true;
+}
+
+/* openat(dirfd, pathname, flags, mode) */
+long __nocfi ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs)
+{
+    long ret;
+
+    if (susfs_try_open_redirect((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                (int)PT_REGS_PARM3(regs), (umode_t)PT_REGS_SYSCALL_PARM4(regs), &ret))
+        return ret;
+    return ksu_syscall_table[orig_nr](regs);
+}
+
+/* openat2(dirfd, pathname, how, size): only the plain form is
+ * redirected; resolve restrictions or an unexpected size run the
+ * original syscall untouched. */
+long __nocfi ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs)
+{
+    struct open_how how;
+    long ret;
+
+    if (susfs_open_redirect_active() && PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
+        !copy_from_user(&how, (void __user *)PT_REGS_PARM3(regs), sizeof(how)) && !how.resolve &&
+        how.flags <= INT_MAX && how.mode <= 07777 &&
+        susfs_try_open_redirect((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                (int)how.flags, (umode_t)how.mode, &ret))
+        return ret;
+    return ksu_syscall_table[orig_nr](regs);
+}
+
+static int susfs_add_redirect_rule(const char *source, const char *target)
+{
+    struct susfs_redirect_rule *rule;
+    size_t slen = strlen(source), tlen = strlen(target);
+
+    if (!slen || slen >= SUSFS_MAX_PATH || source[0] != '/' || !tlen || tlen >= SUSFS_MAX_PATH || target[0] != '/')
+        return -EINVAL;
+
+    spin_lock(&susfs_rules_lock);
+    list_for_each_entry (rule, &susfs_redirect_rules, list) {
+        if (!strcmp(rule->source, source)) {
+            /* Same source re-registered: retarget it. */
+            memcpy(rule->target, target, tlen + 1);
+            spin_unlock(&susfs_rules_lock);
+            return 0;
+        }
+    }
+    if (susfs_redirect_count >= SUSFS_MAX_RULES) {
+        spin_unlock(&susfs_rules_lock);
+        return -ENOSPC;
+    }
+    rule = kzalloc(sizeof(*rule), GFP_ATOMIC);
+    if (!rule) {
+        spin_unlock(&susfs_rules_lock);
+        return -ENOMEM;
+    }
+    memcpy(rule->source, source, slen + 1);
+    memcpy(rule->target, target, tlen + 1);
+    list_add_tail(&rule->list, &susfs_redirect_rules);
+    susfs_redirect_count++;
+    spin_unlock(&susfs_rules_lock);
+    return 0;
+}
+
 static int susfs_add_rule(struct list_head *rules, unsigned int *count, const char *path)
 {
     struct susfs_rule *rule;
@@ -693,7 +1011,7 @@ static int susfs_add_rule(struct list_head *rules, unsigned int *count, const ch
 
 static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, size_t count, loff_t *ppos)
 {
-    char buf[SUSFS_MAX_PATH];
+    char buf[2 * SUSFS_MAX_PATH];
     size_t len = min(count, sizeof(buf) - 1);
     unsigned long kind = (unsigned long)file_inode(file)->i_private;
     int ret;
@@ -715,6 +1033,22 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
         pr_info("susfs: sus_kstat sub-toggle %d\n", susfs_kstat_enabled);
         return count;
     }
+    if (!strcmp(buf, "open_redirect=1") || !strcmp(buf, "open_redirect=0")) {
+        susfs_open_redirect_enabled = buf[14] == '1';
+        pr_info("susfs: open_redirect sub-toggle %d\n", susfs_open_redirect_enabled);
+        return count;
+    }
+    if (kind == 3) {
+        /* Rule format: "<source> <target>", both absolute paths, no
+         * spaces inside a path. */
+        char *sep = strpbrk(buf, " \t");
+
+        if (!sep)
+            return -EINVAL;
+        *sep = '\0';
+        ret = susfs_add_redirect_rule(buf, sep + 1);
+        return ret ? ret : (ssize_t)count;
+    }
 
     if (kind == 1)
         ret = susfs_add_rule(&susfs_mount_rules, &susfs_mount_count, buf);
@@ -731,11 +1065,18 @@ static int susfs_proc_show(struct seq_file *m, void *v)
     unsigned long kind = (unsigned long)m->private;
     struct list_head *rules = kind == 1 ? &susfs_mount_rules : kind == 2 ? &susfs_kstat_rules : &susfs_path_rules;
 
-    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d\n", ksu_susfs_enabled(), susfs_hide_mounts,
-               susfs_kstat_enabled);
+    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d\n", ksu_susfs_enabled(),
+               susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled);
     spin_lock(&susfs_rules_lock);
-    list_for_each_entry (rule, rules, list)
-        seq_printf(m, "%s\n", rule->path);
+    if (kind == 3) {
+        struct susfs_redirect_rule *redir;
+
+        list_for_each_entry (redir, &susfs_redirect_rules, list)
+            seq_printf(m, "%s %s\n", redir->source, redir->target);
+    } else {
+        list_for_each_entry (rule, rules, list)
+            seq_printf(m, "%s\n", rule->path);
+    }
     spin_unlock(&susfs_rules_lock);
     return 0;
 }
@@ -815,7 +1156,8 @@ void __init ksu_susfs_init(void)
     proc_create_data("susfs_path", 0600, NULL, &susfs_proc_ops, NULL);
     proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops, (void *)1);
     proc_create_data("susfs_kstat", 0600, NULL, &susfs_proc_ops, (void *)2);
-    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing filter + sus_kstat), default OFF\n");
+    proc_create_data("susfs_open_redirect", 0600, NULL, &susfs_proc_ops, (void *)3);
+    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing + sus_kstat + open_redirect), default OFF\n");
 }
 
 void __exit ksu_susfs_exit(void)
@@ -825,6 +1167,7 @@ void __exit ksu_susfs_exit(void)
     remove_proc_entry("susfs_path", NULL);
     remove_proc_entry("susfs_mount", NULL);
     remove_proc_entry("susfs_kstat", NULL);
+    remove_proc_entry("susfs_open_redirect", NULL);
     if (susfs_hook_installed)
         ksu_lsm_unhook(&susfs_inode_permission_hook);
     spin_lock(&susfs_rules_lock);
@@ -839,6 +1182,14 @@ void __exit ksu_susfs_exit(void)
     list_for_each_entry_safe (rule, tmp, &susfs_kstat_rules, list) {
         list_del(&rule->list);
         kfree(rule);
+    }
+    {
+        struct susfs_redirect_rule *redir, *rtmp;
+
+        list_for_each_entry_safe (redir, rtmp, &susfs_redirect_rules, list) {
+            list_del(&redir->list);
+            kfree(redir);
+        }
     }
     spin_unlock(&susfs_rules_lock);
     ksu_unregister_feature_handler(KSU_FEATURE_SUSFS);

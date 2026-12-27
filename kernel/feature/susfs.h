@@ -35,6 +35,14 @@ void ksu_susfs_kstat_finish_newfstatat(const struct pt_regs *regs, long ret, boo
 long ksu_susfs_handle_statx(int orig_nr, const struct pt_regs *regs);
 long ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs);
 
+// open_redirect (Batch C): opening a registered source path as an app
+// uid opens the registered target instead; root opens the source.
+// Sub-toggle open_redirect=1 via /proc/susfs_open_redirect (default
+// OFF, requires the main SusFS toggle ON), rules are
+// "<source> <target>" absolute paths, one per line.
+long ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs);
+long ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs);
+
 void ksu_susfs_init(void);
 void ksu_susfs_exit(void);
 
