@@ -72,7 +72,7 @@ impl FeatureId {
                 "Shell SU ADB Only - when shell is granted root, additionally require the process to be spawned by adbd or a KernelSU root process (ksu domain)"
             }
             Self::Susfs => {
-                "SusFS - root-hiding skeleton (Batch A toggle only, default OFF, no hiding behavior yet)"
+                "SusFS - hide sus_path and sus_mount entries from apps, including directory listings (default OFF)"
             }
         }
     }

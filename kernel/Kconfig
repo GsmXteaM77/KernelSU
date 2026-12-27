@@ -44,12 +44,14 @@ config KSU_X86_PATCH_SYSCALL_DISPATCHER
 	  replacement for a kernel source code patch, and is useful for x86_64 LKM mode.
 
 config KSU_SUSFS
-	bool "KernelSU SusFS skeleton (Batch A, toggle only)"
+	bool "KernelSU SusFS root hiding (sus_path + sus_mount)"
 	depends on KSU
 	default n
 	help
-	  SusFS root-hiding integration skeleton. Batch A ships only the
-	  KSU_FEATURE_SUSFS toggle (default OFF) and the inode_setxattr
-	  dispatch point inside selinux_hide; no hiding behavior yet.
+	  SusFS root-hiding integration behind the KSU_FEATURE_SUSFS
+	  toggle (default OFF). Hides sus_path and sus_mount entries
+	  from app UIDs, including directory listings, while root
+	  still sees them. Rules are written via /proc/susfs_path
+	  and /proc/susfs_mount.
 
 endmenu
