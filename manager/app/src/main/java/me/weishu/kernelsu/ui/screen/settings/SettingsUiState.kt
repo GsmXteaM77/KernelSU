@@ -25,6 +25,7 @@ data class SettingsUiState(
     val pageScale: Float = 1.0f,
     val moduleDescriptionMaxLines: Int = 4,
     val moduleBannerMode: Int = 0,
+    val moduleBannerStyle: Int = 0,
     val enableWebDebugging: Boolean = false,
 
     // Su Compat
@@ -76,6 +77,7 @@ data class SettingsScreenActions(
     val onOpenTheme: () -> Unit,
     val onSetUiModeIndex: (Int) -> Unit,
     val onSetModuleBannerMode: (Int) -> Unit,
+    val onSetModuleBannerStyle: (Int) -> Unit,
     val onOpenProfileTemplate: () -> Unit,
     val onSetSuCompatMode: (Int) -> Unit,
     val onSetKernelUmountEnabled: (Boolean) -> Unit,

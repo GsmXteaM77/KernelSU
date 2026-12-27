@@ -1,0 +1,87 @@
+package me.weishu.kernelsu.ui.screen.module
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ModuleBannerCategoryTest {
+    @Test
+    fun `screenshot modules classify as expected`() {
+        assertEquals(
+            ModuleBannerCategory.System,
+            classifyModuleBannerCategory(
+                id = "hybrid_mount",
+                name = "Hybrid Mount",
+                description = "OverlayFS: 2 | Magic Mount: 0 | VFS: 0",
+                metamodule = true,
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.System,
+            classifyModuleBannerCategory(
+                id = "debloat",
+                name = "Debloater Permanent Delete",
+                description = "Overlay hapus permanen Android-Debloater",
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.Identity,
+            classifyModuleBannerCategory(
+                id = "deviceid",
+                name = "DeviceID/SSAID Changer",
+                description = "Modul WebUI untuk mengubah SSAID/DeviceID",
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.Security,
+            classifyModuleBannerCategory(
+                id = "hma_oss_zygisk",
+                name = "HMA-OSS Zygisk",
+                description = "A Zygisk module to hide your app list",
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.Appearance,
+            classifyModuleBannerCategory(
+                id = "kcal_presets",
+                name = "KCAL Presets",
+                description = "sRGB & KCAL Presets (command kcal)",
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.System,
+            classifyModuleBannerCategory(
+                id = "lsposed",
+                name = "LSPosed",
+                description = "Another enhanced implementation of Xposed Framework",
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.System,
+            classifyModuleBannerCategory(
+                id = "zygisk_detach",
+                name = "zygisk-detach",
+                description = "Detaches installed apps from Play Store",
+            ),
+        )
+        assertEquals(
+            ModuleBannerCategory.System,
+            classifyModuleBannerCategory(
+                id = "zygisksu",
+                name = "Zygisk Next",
+                description = "Standalone implementation of Zygisk",
+            ),
+        )
+    }
+
+    @Test
+    fun `visual overlay theme stays appearance`() {
+        assertEquals(
+            ModuleBannerCategory.Appearance,
+            classifyModuleBannerCategory(
+                id = "theme_overlay",
+                name = "Theme Overlay",
+                description = "Overlay tema dan ikon",
+            ),
+        )
+    }
+}

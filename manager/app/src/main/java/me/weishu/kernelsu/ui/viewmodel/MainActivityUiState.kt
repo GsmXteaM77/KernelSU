@@ -15,5 +15,6 @@ data class MainActivityUiState(
     val pagerInterceptionMode: Int,
     val moduleDescriptionMaxLines: Int = 4,
     val moduleBannerMode: Int = 0,
+    val moduleBannerStyle: Int = 0,
     val uiMode: UiMode,
 )
