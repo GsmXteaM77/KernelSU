@@ -1,29 +1,69 @@
-# 👾 KernelSU Samsung — GsmXteaM
+# 👾 KernelSU GsmXteaM
 
-Port **KernelSU** terbaru ([tiann/KernelSU](https://github.com/tiann/KernelSU)) ke fork Samsung ([diabl0w/KernelSU](https://github.com/diabl0w/KernelSU)), dengan dukungan keamanan Samsung **RKP / KDP / DEFEX** dipertahankan.
+Port **KernelSU** terbaru dari [tiann/KernelSU](https://github.com/tiann/KernelSU) ke fork Samsung [diabl0w/KernelSU](https://github.com/diabl0w/KernelSU), dengan dukungan keamanan Samsung **RKP / KDP / DEFEX** tetap dipertahankan.
 
-Rilis terbaru: **[samsung-v2.13](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13)** — Manager, ksud, ksuinit, dan **9 varian LKM** (android12-5.10 sampai android17-6.18) dalam satu paket universal. `libksud.so` memilih LKM yang sesuai KMI perangkat secara otomatis.
+## ⬇️ Rilis terbaru
 
-## Cara pakai
+**[KernelSU GsmXteaM samsung-v2.13](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13)**
 
-### Bootloader terkunci (late-load via DirtyFrag)
-1. Install Manager dari rilis terbaru.
-2. Install [DirtyFrag](https://github.com/mitschud/DirtyFrag), pilih Manager ini di kartu **SU Manager**.
-3. Tekan **Run exploit**. Root aktif sampai reboot berikutnya; reboot normal mengembalikan perangkat bersih.
+Satu paket universal berisi:
 
-Teruji di Samsung SM-X115 (Galaxy Tab A9, Android 16 One UI 8, kernel 6.12, KMI android16-6.12).
+- Manager
+- `ksud`
+- `ksuinit`
+- **9 varian LKM**, dari android12-5.10 sampai android17-6.18
 
-### Bootloader terbuka (flash)
-Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash hasilnya. Jalur ini belum teruji di perangkat Samsung cadangan kami — laporkan hasilmu lewat Issues.
+`libksud.so` memilih LKM yang sesuai KMI perangkat secara otomatis.
 
-## Catatan
-- Tanda tangan Manager rilis ini milik GsmXteaM; uninstall Manager lama bila konflik tanda tangan.
-- Pengguna samsung-v2.3 perlu update manual sekali ke v2.4 atau lebih baru; setelah itu update checker menunjuk repo ini.
-- Soft reboot teruji berulang (4x) di SM-X115 pada samsung-v2.12; SusFS terverifikasi di SM-X115 pada samsung-v2.13 (default OFF); tetap tunggu prosesnya selesai sebelum menyimpulkan bootloop.
-- Riwayat perubahan lengkap ada di [CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.13).
-- Root selalu berisiko: backup data, pahami risiko Knox/bootloop, dan gunakan hanya di perangkat milikmu sendiri.
+## ✨ Fitur SusFS
 
-## Kredit
-[tiann](https://github.com/tiann) (KernelSU), [diabl0w](https://github.com/diabl0w) (dukungan Samsung), [mitschud](https://github.com/mitschud) (DirtyFrag).
+Semua fitur baru **default OFF** dan hanya berlaku untuk aplikasi non-root. Root tetap melihat keadaan asli.
+
+- **sus_path & sus_mount** — menyembunyikan entri terdaftar, termasuk dari daftar direktori.
+- **sus_kstat** — metadata stat palsu yang konsisten untuk path terdaftar.
+- **open_redirect** — aplikasi diarahkan ke berkas target pengganti.
+- **Alias & proc** — perbaikan bind-mount alias, mountpoint, hardlink, serta `/proc/self/mounts` dan `mountinfo`.
+
+## 📱 Cara pakai
+
+### Bootloader terkunci — late-load via DirtyFrag
+
+1. Install Manager dari [rilis terbaru](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13).
+2. Install [DirtyFrag](https://github.com/mitschud/DirtyFrag), lalu pilih Manager ini di kartu **SU Manager**.
+3. Tekan **Run exploit**.
+
+Root aktif sampai reboot berikutnya. Reboot normal mengembalikan perangkat bersih.
+
+### Bootloader terbuka — flash
+
+Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash hasilnya.
+
+> Jalur flash belum teruji di perangkat Samsung cadangan kami. Laporkan hasilmu lewat Issues.
+
+## ✅ Perangkat teruji
+
+- **Samsung Galaxy Tab A9 4G SM-X115**
+- Android 16 One UI 8
+- Kernel 6.12
+- KMI `android16-6.12`
+- DirtyFrag late-load
+- Soft reboot dan SusFS terverifikasi
+
+## ⚠️ Catatan
+
+- Tanda tangan Manager rilis ini milik GsmXteaM. Uninstall Manager lama bila terjadi konflik tanda tangan.
+- Pengguna samsung-v2.3 perlu update manual sekali ke v2.4 atau lebih baru. Setelah itu, update checker menunjuk repo ini.
+- Tunggu proses soft reboot selesai sebelum menyimpulkan bootloop.
+- Root selalu berisiko. Backup data, pahami risiko Knox/bootloop, dan gunakan hanya di perangkat milikmu sendiri.
+
+## 📝 Changelog
+
+Riwayat perubahan lengkap tersedia di **[CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.13)**.
+
+## 🙏 Kredit
+
+- [tiann](https://github.com/tiann) — KernelSU
+- [diabl0w](https://github.com/diabl0w) — dukungan Samsung
+- [mitschud](https://github.com/mitschud) — DirtyFrag
 
 Be ethical hacking, not a criminal.
