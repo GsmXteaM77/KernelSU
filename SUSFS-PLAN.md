@@ -198,14 +198,11 @@ dan perubahan di sana wajib batch tersendiri.
     saat fitur mati.
   Perbaikan directory-listing hiding dengan ini terverifikasi di
   perangkat (Final Fix untuk perbaikan ini).
-- Belum terverifikasi / sisa pekerjaan menurut plan: konflik
+- Sisa pekerjaan sesudah Batch B pada titik itu: konflik
   hybrid_mount, dentry alias path untuk mountpoint, kriteria bagian 8
-  di luar laporan di atas (SELinux hide policyload bersih, tidak ada
-  panic/denial RKP/DEFEX baru di dmesg), Batch C (sus_kstat,
-  open_redirect, spoof uname/cmdline, avc_spoof — satu per satu,
-  tiap fitur toggle sendiri, termasuk keputusan kontrol aturan
-  /proc vs supercall), dan rilis samsung-v2.13 + changelog yang
-  menunggu keputusan sesudah Batch B.
+  di luar laporan di atas, Batch C satu per satu, dan rilis
+  samsung-v2.13 + changelog. Status terkininya dicatat di bagian
+  Batch C dan verifikasi hybrid_mount/dentry alias/dmesg di bawah.
 
 ## Batch C — sus_kstat (2026-12-27, terverifikasi di perangkat)
 - Fitur pertama Batch C sesuai urutan plan: sus_kstat. Sub-toggle sendiri
@@ -275,7 +272,7 @@ dan perubahan di sana wajib batch tersendiri.
   + sus_kstat tetap lolos. open_redirect dengan ini terverifikasi di
   perangkat (Final Fix untuk fitur ini).
 
-## Batch C — spoof uname/cmdline (2026-12-28, terimplementasi, menunggu uji perangkat)
+## Batch C — spoof uname/cmdline (2026-12-28, terimplementasi, DITUNDA, belum terverifikasi)
 - Fitur ketiga Batch C. Sub-toggle sendiri `spoof=1` via
   `/proc/susfs_spoof` (default OFF, hanya aktif bila toggle utama
   SusFS ON, hanya uid >= 10000; root dan OFF menerima nilai asli).
@@ -302,12 +299,13 @@ dan perubahan di sana wajib batch tersendiri.
   menjalankan syscall asli. Tanpa target cmdline terkonfigurasi tidak
   ada overhead per-open.
 - Aplikasi 32-bit tidak terjangkau dispatcher (sama seperti fitur
-  sebelumnya). Gerbang berikutnya: CI hijau + uji SM-X115 paket test5
-  (baseline uname/cmdline asli, sesudah spoof aplikasi menerima nilai
-  spoof, root asli, sub-toggle OFF asli lagi, cek Batch B + sus_kstat
-  + open_redirect tetap lolos).
+  sebelumnya). Fitur ini DITUNDA atas keputusan pengguna sebelum uji
+  perangkat; sub-toggle tetap OFF dan belum terverifikasi. Gerbang
+  berikutnya bila dilanjutkan: uji SM-X115 (baseline uname/cmdline
+  asli, sesudah spoof aplikasi menerima nilai spoof, root asli,
+  sub-toggle OFF asli lagi, regresi fitur lain tetap lolos).
 
-## Verifikasi sisa Batch B — hybrid_mount, dentry alias, dmesg (2026-12-28, menunggu uji perangkat)
+## Verifikasi sisa Batch B — hybrid_mount, dentry alias, dmesg (2026-12-28, terverifikasi pada verify2)
 - Spoof uname/cmdline DITUNDA atas keputusan pengguna; tidak diuji dan
   tidak diumumkan. Paket verifikasi ini sengaja memakai build test4
   (commit 0e2e7d9b, Manager PR 32863) yang tidak memuat spoof, agar
@@ -327,10 +325,10 @@ dan perubahan di sana wajib batch tersendiri.
 - Dmesg: skrip mengumpulkan ringkasan terbatas sebagai root
   (hitungan susfs/avc denied/policyload/rkp/defex/panic + baris
   relevan terbatas), PASS/FAIL/SKIP jujur.
-- Status: menunggu laporan uji perangkat; belum ditandai lolos.
-  Perbaikan kode hanya dilakukan bila laporan membuktikan celah nyata.
+- Status awal bagian ini menunggu laporan uji perangkat; hasil
+  verify1, perbaikan, dan gerbang verify2 dicatat di bagian berikut.
 
-## Hasil verify1 + perbaikan verify2 (2026-12-28, menunggu uji verify2)
+## Hasil verify1 + perbaikan verify2 (2026-12-28, terverifikasi di perangkat)
 - verify1 di SM-X115: PASS=30 FAIL=7 SKIP=2. Regresi Batch B,
   sus_kstat, open_redirect lolos. Hybrid Mount metamodule aktif
   (/data/adb/modules/hybrid_mount) dan mount metamodule/hybrid tidak
@@ -357,5 +355,27 @@ dan perubahan di sana wajib batch tersendiri.
   Root dan keadaan OFF identik asli, tanpa patch teks kernel.
   /proc/self/mountstats belum disaring.
 - Spoof uname/cmdline tetap DITUNDA, tidak diuji/diaktifkan pada
-  verify2. Status celah di atas: perbaikan terimplementasi, menunggu
-  laporan verify2 di perangkat; belum ditandai lolos.
+  verify2 (status spoof=0 sepanjang laporan).
+- Gerbang verify2 lolos 2026-12-28 di SM-X115 (DirtyFrag late-load,
+  Manager PR 32868), commit branch `susfs` c58f51c8, CI Build
+  Manager run 52149985224 hijau: PASS=37 FAIL=0 SKIP=3. Tiga SKIP
+  semuanya cek hardlink karena filesystem uji tidak mendukung
+  hardlink; hardlink dengan ini tetap belum terbukti dan tidak
+  ditandai lolos.
+- Terbukti pada verify2: listing lewat bind-mount parent alias
+  menyembunyikan sus_path dan sus_mount dari aplikasi; aplikasi
+  tidak bisa me-listing isi mountpoint sus_mount langsung maupun
+  membaca berkas di dalamnya, root tetap bisa; baris mount uji di
+  /proc/self/mounts dan /proc/self/mountinfo terlihat aplikasi=0
+  sedangkan root=1; Hybrid Mount metamodule aktif tidak terlihat
+  aplikasi di mountinfo (overlay=2, data-adb=0, metamodule=0),
+  sehingga konflik hybrid_mount terverifikasi bersih pada perangkat
+  ini; SELinux Enforcing dengan avc denied=0, tidak ada
+  denial/error RKP/DEFEX, tidak ada panic/oops/BUG di dmesg; regresi
+  Batch B, sus_kstat, dan open_redirect tetap lolos; cleanup bersih.
+  Celah verify1 dengan ini tertutup di perangkat (Final Fix untuk
+  celah-celah tersebut).
+- Sisa sesudah verify2: hardlink belum terbukti (SKIP di atas),
+  spoof uname/cmdline ditunda dan belum terverifikasi, avc_spoof
+  belum dikerjakan, dan rilis samsung-v2.13 + changelog belum
+  dilakukan.
