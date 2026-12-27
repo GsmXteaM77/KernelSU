@@ -67,6 +67,8 @@ class SettingsViewModel(
             val isKernelUmountEnabled = repo.isKernelUmountEnabled()
             val selinuxHideStatus = repo.getSelinuxHideStatus()
             val isSelinuxHideEnabled = repo.isSelinuxHideEnabled()
+            val susfsStatus = repo.getSusfsStatus()
+            val isSusfsEnabled = repo.isSusfsEnabled()
             val sulogStatus = repo.getSulogStatus()
             val isSulogEnabled = if (sulogStatus == "forced") {
                 repo.getSulogValue() == 1L
@@ -122,6 +124,8 @@ class SettingsViewModel(
                     isKernelUmountEnabled = isKernelUmountEnabled,
                     selinuxHideStatus = selinuxHideStatus,
                     isSelinuxHideEnabled = isSelinuxHideEnabled,
+                    susfsStatus = susfsStatus,
+                    isSusfsEnabled = isSusfsEnabled,
                     sulogStatus = sulogStatus,
                     isSulogEnabled = isSulogEnabled,
                     isDefaultUmountModules = isDefaultUmountModules,
@@ -324,6 +328,21 @@ class SettingsViewModel(
                         Toast.makeText(ksuApp, ksuApp.getString(R.string.settings_selinux_hide_failed, status),
                             Toast.LENGTH_LONG).show()
                     }
+                }
+            }
+        }
+    }
+
+    fun setSusfsEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = repo.setSusfsEnabled(enabled)
+            if (status == 0) {
+                repo.execKsudFeatureSave()
+                _uiState.update { it.copy(isSusfsEnabled = enabled) }
+            } else {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(ksuApp, ksuApp.getString(R.string.settings_susfs_failed, status),
+                        Toast.LENGTH_LONG).show()
                 }
             }
         }
