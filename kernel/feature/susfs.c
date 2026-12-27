@@ -538,8 +538,8 @@ bool ksu_susfs_kstat_prepare_newfstatat(const struct pt_regs *regs)
 
     if (!susfs_kstat_active())
         return false;
-    path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs),
-                                   (const char __user *)PT_REGS_PARM2(regs), (int)PT_REGS_PARM4(regs));
+    path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                   (int)PT_REGS_PARM4(regs));
     if (!path)
         return false;
     match = susfs_kstat_path_match(path);
@@ -561,8 +561,7 @@ long __nocfi ksu_susfs_handle_statx(int orig_nr, const struct pt_regs *regs)
     long ret;
 
     if (susfs_kstat_active()) {
-        path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs),
-                                       (const char __user *)PT_REGS_PARM2(regs),
+        path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
                                        (int)PT_REGS_PARM3(regs));
         if (path) {
             match = susfs_kstat_path_match(path);
@@ -679,8 +678,8 @@ static int susfs_proc_show(struct seq_file *m, void *v)
     unsigned long kind = (unsigned long)m->private;
     struct list_head *rules = kind == 1 ? &susfs_mount_rules : kind == 2 ? &susfs_kstat_rules : &susfs_path_rules;
 
-    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d\n", ksu_susfs_enabled(),
-               susfs_hide_mounts, susfs_kstat_enabled);
+    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d\n", ksu_susfs_enabled(), susfs_hide_mounts,
+               susfs_kstat_enabled);
     spin_lock(&susfs_rules_lock);
     list_for_each_entry (rule, rules, list)
         seq_printf(m, "%s\n", rule->path);
