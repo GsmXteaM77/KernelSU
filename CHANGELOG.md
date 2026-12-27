@@ -2,6 +2,28 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+<a id="samsung-v2.13"></a>
+
+## [samsung-v2.13](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13) — 2026-12-28
+
+### Ditambahkan
+
+- **SusFS terintegrasi dalam modul KernelSU yang sama** (PR [#15](https://github.com/GsmXteaM77/KernelSU/pull/15)), di belakang fitur `KSU_FEATURE_SUSFS` default **OFF**. Aturan `sus_path` dan `sus_mount` menyembunyikan entri terdaftar dari aplikasi non-root, termasuk dari daftar direktori induknya; akses langsung ditolak, root tetap melihat dan mengakses, fitur dan aturan bertahan sesudah soft-reboot, dan toggle OFF mengembalikan perilaku normal.
+- **sus_kstat** (sub-toggle sendiri, default OFF): aplikasi non-root menerima metadata stat palsu yang konsisten untuk path terdaftar pada stat/statx/fstat; root menerima metadata asli dan sub-toggle OFF mengembalikan metadata asli.
+- **open_redirect** (sub-toggle sendiri, default OFF): aplikasi non-root yang membuka path sumber terdaftar diarahkan ke berkas target pengganti, termasuk lewat path relatif; root tetap membuka sumber asli.
+- **Penutupan celah alias dan proc**: listing lewat bind-mount folder induk tidak lagi membocorkan entri tersembunyi, isi mountpoint tersembunyi tidak dapat di-listing aplikasi secara langsung, hardlink dengan inode sama ikut tersembunyi, dan `/proc/self/mounts` serta `mountinfo` aplikasi tidak memuat mount tersembunyi. Hybrid Mount aktif tidak terlihat aplikasi di mountinfo pada perangkat uji.
+
+### Diuji
+
+- CI hijau 17/17 pada PR #15, termasuk LKM 9 varian KMI dan Build Manager.
+- Uji perangkat Samsung Galaxy Tab A9 4G SM-X115, Android 16, kernel 6.12.58-android16-6, DirtyFrag late-load, dari Termux uid 10660 dan root: Batch B PASS 11/11 dan soft-reboot PASS 11/11; sus_kstat PASS 16/16; open_redirect PASS 21/21; verifikasi hybrid_mount/dentry alias/dmesg PASS 37/37; hardlink PASS 12/12. Dmesg bersih dari avc denied, denial RKP/DEFEX, dan panic pada pengujian tersebut.
+
+### Catatan
+
+- Semua fitur SusFS baru default OFF dan hanya berlaku untuk aplikasi uid >= 10000; root melihat keadaan asli. Implementasi tidak menambal teks kernel.
+- Aplikasi 32-bit belum terjangkau jalur penyaringan syscall. Aturan /proc belum dapat dihapus satu per satu; bersih total memerlukan reboot penuh. Nilai metadata palsu sus_kstat masih tetap dan isi berkas tidak dipalsukan. `/proc/self/mountstats` belum disaring.
+- Spoof uname/cmdline dan avc_spoof ditunda, tidak terverifikasi, dan tidak termasuk rilis ini.
+
 <a id="samsung-v2.12"></a>
 
 ## [samsung-v2.12](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.12) — 2026-12-17

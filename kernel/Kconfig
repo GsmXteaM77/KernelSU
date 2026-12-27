@@ -44,7 +44,7 @@ config KSU_X86_PATCH_SYSCALL_DISPATCHER
 	  replacement for a kernel source code patch, and is useful for x86_64 LKM mode.
 
 config KSU_SUSFS
-	bool "KernelSU SusFS root hiding (sus_path + sus_mount + sus_kstat + open_redirect + spoof)"
+	bool "KernelSU SusFS root hiding (sus_path + sus_mount + sus_kstat + open_redirect)"
 	depends on KSU
 	default n
 	help
@@ -55,10 +55,7 @@ config KSU_SUSFS
 	  OFF) spoofs stat/statx metadata for registered paths.
 	  open_redirect (sub-toggle open_redirect=1, default OFF)
 	  opens a registered target instead of the source for apps.
-	  spoof (sub-toggle spoof=1, default OFF) rewrites uname()
-	  fields and redirects app reads of /proc/cmdline to a
-	  root-chosen spoof file. Rules are written via
-	  /proc/susfs_path, /proc/susfs_mount, /proc/susfs_kstat,
-	  /proc/susfs_open_redirect and /proc/susfs_spoof.
+	  Rules are written via /proc/susfs_path, /proc/susfs_mount,
+	  /proc/susfs_kstat and /proc/susfs_open_redirect.
 
 endmenu

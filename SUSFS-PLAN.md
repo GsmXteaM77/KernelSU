@@ -272,38 +272,12 @@ dan perubahan di sana wajib batch tersendiri.
   + sus_kstat tetap lolos. open_redirect dengan ini terverifikasi di
   perangkat (Final Fix untuk fitur ini).
 
-## Batch C — spoof uname/cmdline (2026-12-28, terimplementasi, DITUNDA, belum terverifikasi)
-- Fitur ketiga Batch C. Sub-toggle sendiri `spoof=1` via
-  `/proc/susfs_spoof` (default OFF, hanya aktif bila toggle utama
-  SusFS ON, hanya uid >= 10000; root dan OFF menerima nilai asli).
-  Aturan ditulis root ke node yang sama, satu per write:
-  `uname.sysname=`, `uname.nodename=`, `uname.release=`,
-  `uname.version=`, `uname.machine=`, `uname.domainname=` (nilai
-  kosong = field asli dipertahankan) dan `cmdline=<path absolut
-  berkas spoof>` (kosong = tidak ada redirect). Default netral tanpa
-  mengarang identitas perangkat: sysname Linux, nodename localhost,
-  release 6.12.0, version "#1 SMP PREEMPT", domainname (none),
-  machine kosong (asli), cmdline kosong (tidak dialihkan).
-- uname: syscall asli dijalankan lewat dispatcher, lalu struct
-  utsname UAPI (6 field x 65 byte) di user buffer ditulis ulang;
-  kegagalan copy fail-open hasil asli. Tanpa patch teks kernel.
-- cmdline: cakupan persis boot cmdline `/proc/cmdline` saja;
-  `/proc/self/cmdline` (argv proses sendiri) sengaja tidak disentuh
-  karena aplikasi/runtime bergantung padanya. Mekanisme memakai jalur
-  open_redirect yang sudah terverifikasi: open baca `/proc/cmdline`
-  oleh aplikasi (path tekstual maupun kanonis/symlink) dialihkan ke
-  berkas spoof reguler pilihan root, dibuka dengan kredensial
-  pemanggil. Alternatif hook read ditolak: memaksa setiap read()
-  aplikasi melewati identifikasi fd + pembukuan posisi berkas virtual
-  tanpa keuntungan dibanding redirect yang sudah terbukti. Open tulis
-  menjalankan syscall asli. Tanpa target cmdline terkonfigurasi tidak
-  ada overhead per-open.
-- Aplikasi 32-bit tidak terjangkau dispatcher (sama seperti fitur
-  sebelumnya). Fitur ini DITUNDA atas keputusan pengguna sebelum uji
-  perangkat; sub-toggle tetap OFF dan belum terverifikasi. Gerbang
-  berikutnya bila dilanjutkan: uji SM-X115 (baseline uname/cmdline
-  asli, sesudah spoof aplikasi menerima nilai spoof, root asli,
-  sub-toggle OFF asli lagi, regresi fitur lain tetap lolos).
+## Batch C — spoof uname/cmdline (DITUNDA, dikeluarkan dari rilis final)
+- Fitur ini ditunda atas keputusan pengguna sebelum uji perangkat dan
+  tidak terverifikasi. Kode implementasinya dikeluarkan dari branch
+  rilis final samsung-v2.13 agar rilis hanya memuat fitur yang sudah
+  terverifikasi di perangkat; avc_spoof juga ditunda dan tidak ada
+  dalam rilis ini.
 
 ## Verifikasi sisa Batch B — hybrid_mount, dentry alias, dmesg (2026-12-28, terverifikasi pada verify2)
 - Spoof uname/cmdline DITUNDA atas keputusan pengguna; tidak diuji dan
@@ -381,6 +355,5 @@ dan perubahan di sana wajib batch tersendiri.
   kedua nama terlihat di listing dan terbaca aplikasi; sesudah
   aturan sus_path kedua nama hilang dari listing dan akses aplikasi
   ditolak; root tetap bisa membaca lewat hardlink; cleanup bersih.
-- Sisa sesudah hardlink2: spoof uname/cmdline ditunda dan belum
-  terverifikasi, avc_spoof ditunda, dan rilis samsung-v2.13 +
-  changelog belum dilakukan.
+- Rilis final samsung-v2.13 disiapkan dari hasil terverifikasi di
+  atas; spoof uname/cmdline dan avc_spoof ditunda dan tidak termasuk.
