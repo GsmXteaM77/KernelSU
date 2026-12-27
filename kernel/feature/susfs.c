@@ -87,7 +87,7 @@ static bool susfs_path_matches(const char *path, struct list_head *rules)
          * the observed path at a '/' boundary. */
         if (plen > 1 && len > plen) {
             tail = rule->path + (len - plen);
-            if (!strcmp(tail, path) && tail[-1] == '/')
+            if (!strcmp(tail, path))
                 return true;
         }
     }
