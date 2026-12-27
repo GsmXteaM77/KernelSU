@@ -47,6 +47,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/stat.h>
+#include <uapi/linux/stat.h> /* struct statx + S_ISDIR on older KMIs (5.10) */
 #include <linux/static_key.h>
 #include <linux/string.h>
 #include <linux/types.h>
