@@ -15,6 +15,7 @@
 #include "hook/syscall_hook_manager.h"
 #include "hook/tp_marker.h"
 #include "feature/sucompat.h"
+#include "feature/susfs.h"
 #include "hook/setuid_hook.h"
 #include "hook/syscall_hook.h"
 #include "hook/syscall_event_bridge.h"
@@ -241,6 +242,15 @@ void __init ksu_syscall_hook_manager_init(void)
     ksu_register_syscall_hook(__NR_execveat, ksu_hook_execveat);
     ksu_register_syscall_hook(__NR_newfstatat, ksu_hook_newfstatat);
     ksu_register_syscall_hook(__NR_faccessat, ksu_hook_faccessat);
+    ksu_register_syscall_hook(__NR_getdents64, ksu_susfs_handle_getdents64);
+#ifdef __NR_statx
+    ksu_register_syscall_hook(__NR_statx, ksu_susfs_handle_statx);
+#endif
+    ksu_register_syscall_hook(__NR_fstat, ksu_susfs_handle_fstat);
+    ksu_register_syscall_hook(__NR_openat, ksu_susfs_handle_openat);
+#ifdef __NR_openat2
+    ksu_register_syscall_hook(__NR_openat2, ksu_susfs_handle_openat2);
+#endif
 
 #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
     ksu_register_sys_enter();
@@ -268,6 +278,15 @@ void __exit ksu_syscall_hook_manager_exit(void)
     ksu_unregister_syscall_hook(__NR_execveat);
     ksu_unregister_syscall_hook(__NR_newfstatat);
     ksu_unregister_syscall_hook(__NR_faccessat);
+    ksu_unregister_syscall_hook(__NR_getdents64);
+#ifdef __NR_statx
+    ksu_unregister_syscall_hook(__NR_statx);
+#endif
+    ksu_unregister_syscall_hook(__NR_fstat);
+    ksu_unregister_syscall_hook(__NR_openat);
+#ifdef __NR_openat2
+    ksu_unregister_syscall_hook(__NR_openat2);
+#endif
 
     ksu_syscall_hook_exit();
 

@@ -221,6 +221,9 @@
     <string name="settings_selinux_hide_summary">Mencegah aplikasi mendeteksi modifikasi SELinux</string>
     <string name="settings_selinux_hide_reboot_required">Mulai ulang untuk menerapkan</string>
     <string name="settings_selinux_hide_failed">Kesalahan: %d</string>
+    <string name="settings_susfs">SusFS</string>
+    <string name="settings_susfs_summary">Sembunyikan path dan mount root dari aplikasi (sus_path / sus_mount)</string>
+    <string name="settings_susfs_failed">Kesalahan: %d</string>
     <string name="settings_sulog">SU log</string>
     <string name="settings_sulog_summary">Rekam peristiwa terkait root ke dalam berkas sulog KernelSU</string>
     <string name="feature_status_unsupported_summary">Kernel tidak mendukung fitur ini</string>

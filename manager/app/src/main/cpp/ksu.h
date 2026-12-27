@@ -53,6 +53,11 @@ int set_selinux_hide_enabled(bool enabled);
 
 bool is_selinux_hide_enabled();
 
+// SusFS
+int set_susfs_enabled(bool enabled);
+
+bool is_susfs_enabled();
+
 bool get_allow_list(struct ksu_new_get_allow_list_cmd *);
 
 int get_uid_policy_snapshot(struct ksu_get_uid_policy_snapshot_cmd *cmd);

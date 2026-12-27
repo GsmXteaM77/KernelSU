@@ -12,6 +12,7 @@
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
 
+#include "feature/susfs.h"
 #include "policy/allowlist.h"
 #include "hook/setuid_hook.h"
 #include "klog.h" // IWYU pragma: keep
@@ -41,6 +42,10 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
             ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);
             spin_unlock_irq(&current->sighand->siglock);
         }
+        ksu_mark_task(current, true);
+    } else if (ksu_susfs_enabled() && new_uid >= 10000) {
+        /* New app process while SusFS is ON: keep it marked so the
+         * getdents64 listing filter reaches it (see tp_marker.c). */
         ksu_mark_task(current, true);
     } else {
         ksu_unmark_current();
