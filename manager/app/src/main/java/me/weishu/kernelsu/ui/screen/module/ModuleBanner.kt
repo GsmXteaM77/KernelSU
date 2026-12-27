@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +42,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +80,100 @@ enum class ModuleBannerStyle {
     companion object {
         fun fromValue(value: Int): ModuleBannerStyle = entries.getOrElse(value) { Auto }
     }
+}
+
+internal data class ModuleBannerStyleSpec(
+    val saturation: Float,
+    val middleHueShift: Float,
+    val endHueShift: Float,
+    val startValue: Float,
+    val middleValue: Float,
+    val endValue: Float,
+    val pattern: Int,
+    val imageOverlayStartAlpha: Float,
+    val imageOverlayMiddleAlpha: Float,
+    val imageOverlayEndAlpha: Float,
+    val iconContainerAlpha: Float,
+    val iconBorderAlpha: Float,
+    val chipContainerAlpha: Float,
+    val chipBorderAlpha: Float,
+    val outerBorderAlpha: Float,
+    val frostedLayers: Boolean,
+)
+
+internal fun moduleBannerStyleSpec(style: ModuleBannerStyle): ModuleBannerStyleSpec = when (style) {
+    ModuleBannerStyle.Minimal -> ModuleBannerStyleSpec(
+        saturation = 0.22f,
+        middleHueShift = 8f,
+        endHueShift = 3f,
+        startValue = 0.34f,
+        middleValue = 0.38f,
+        endValue = 0.32f,
+        pattern = -1,
+        imageOverlayStartAlpha = 0.52f,
+        imageOverlayMiddleAlpha = 0.24f,
+        imageOverlayEndAlpha = 0.06f,
+        iconContainerAlpha = 0.10f,
+        iconBorderAlpha = 0.20f,
+        chipContainerAlpha = 0.12f,
+        chipBorderAlpha = 0.30f,
+        outerBorderAlpha = 0.10f,
+        frostedLayers = false,
+    )
+    ModuleBannerStyle.Glass -> ModuleBannerStyleSpec(
+        saturation = 0.62f,
+        middleHueShift = 68f,
+        endHueShift = 126f,
+        startValue = 0.44f,
+        middleValue = 0.68f,
+        endValue = 0.38f,
+        pattern = 0,
+        imageOverlayStartAlpha = 0.62f,
+        imageOverlayMiddleAlpha = 0.30f,
+        imageOverlayEndAlpha = 0.12f,
+        iconContainerAlpha = 0.34f,
+        iconBorderAlpha = 0.58f,
+        chipContainerAlpha = 0.24f,
+        chipBorderAlpha = 0.48f,
+        outerBorderAlpha = 0.48f,
+        frostedLayers = true,
+    )
+    ModuleBannerStyle.Cyber -> ModuleBannerStyleSpec(
+        saturation = 0.86f,
+        middleHueShift = 48f,
+        endHueShift = 96f,
+        startValue = 0.40f,
+        middleValue = 0.60f,
+        endValue = 0.32f,
+        pattern = 1,
+        imageOverlayStartAlpha = 0.72f,
+        imageOverlayMiddleAlpha = 0.34f,
+        imageOverlayEndAlpha = 0.10f,
+        iconContainerAlpha = 0.20f,
+        iconBorderAlpha = 0.22f,
+        chipContainerAlpha = 0.34f,
+        chipBorderAlpha = 0.16f,
+        outerBorderAlpha = 0.14f,
+        frostedLayers = false,
+    )
+    ModuleBannerStyle.Auto -> ModuleBannerStyleSpec(
+        saturation = 0.72f,
+        middleHueShift = 48f,
+        endHueShift = 96f,
+        startValue = 0.40f,
+        middleValue = 0.60f,
+        endValue = 0.32f,
+        pattern = -2,
+        imageOverlayStartAlpha = 0.72f,
+        imageOverlayMiddleAlpha = 0.34f,
+        imageOverlayEndAlpha = 0.10f,
+        iconContainerAlpha = 0.20f,
+        iconBorderAlpha = 0.22f,
+        chipContainerAlpha = 0.34f,
+        chipBorderAlpha = 0.16f,
+        outerBorderAlpha = 0.14f,
+        frostedLayers = false,
+    )
 }
 
 internal enum class ModuleBannerCategory(
@@ -233,17 +330,24 @@ fun ModuleBanner(
     val initials = remember(module.id, module.name) { module.bannerInitials() }
     val seed = remember(module.id) { abs(module.id.hashCode()) }
     val hueShift = (seed % 61) - 30
-    val saturation = when (style) {
-        ModuleBannerStyle.Minimal -> 0.38f
-        ModuleBannerStyle.Glass -> 0.52f
-        ModuleBannerStyle.Cyber -> 0.86f
-        ModuleBannerStyle.Auto -> 0.72f
-    }
-    val colors = remember(category, hueShift, style) {
+    val styleSpec = remember(style) { moduleBannerStyleSpec(style) }
+    val colors = remember(category, hueShift, styleSpec) {
         listOf(
-            Color.hsv((category.hue + hueShift + 360f) % 360f, saturation, 0.40f),
-            Color.hsv((category.hue + hueShift + 48f + 360f) % 360f, saturation + 0.06f, 0.60f),
-            Color.hsv((category.hue + hueShift + 96f + 360f) % 360f, saturation - 0.06f, 0.32f),
+            Color.hsv(
+                (category.hue + hueShift + 360f) % 360f,
+                styleSpec.saturation,
+                styleSpec.startValue,
+            ),
+            Color.hsv(
+                (category.hue + hueShift + styleSpec.middleHueShift + 360f) % 360f,
+                (styleSpec.saturation + 0.06f).coerceAtMost(1f),
+                styleSpec.middleValue,
+            ),
+            Color.hsv(
+                (category.hue + hueShift + styleSpec.endHueShift + 360f) % 360f,
+                (styleSpec.saturation - 0.06f).coerceAtLeast(0f),
+                styleSpec.endValue,
+            ),
         )
     }
     val bannerImage by produceState<ImageBitmap?>(initialValue = null, module.bannerPath) {
@@ -255,12 +359,7 @@ fun ModuleBanner(
         else -> "NONAKTIF"
     }
     val description = "Banner modul ${module.name}, kategori ${category.label}, $status"
-    val pattern = when (style) {
-        ModuleBannerStyle.Cyber -> 1
-        ModuleBannerStyle.Minimal -> 4
-        ModuleBannerStyle.Glass -> 0
-        ModuleBannerStyle.Auto -> seed % 4
-    }
+    val pattern = if (styleSpec.pattern == -2) seed % 4 else styleSpec.pattern
 
     Box(
         modifier = modifier
@@ -268,6 +367,11 @@ fun ModuleBanner(
             .height(if (compact) 48.dp else 98.dp)
             .clip(RoundedCornerShape(if (compact) 14.dp else 18.dp))
             .background(Brush.linearGradient(colors))
+            .border(
+                width = if (style == ModuleBannerStyle.Glass) 1.dp else 0.5.dp,
+                color = Color.White.copy(alpha = styleSpec.outerBorderAlpha),
+                shape = RoundedCornerShape(if (compact) 14.dp else 18.dp),
+            )
             .alpha(if (module.enabled && !module.remove) 1f else 0.58f)
             .semantics { contentDescription = description },
     ) {
@@ -284,9 +388,9 @@ fun ModuleBanner(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.72f),
-                                Color.Black.copy(alpha = 0.34f),
-                                Color.Black.copy(alpha = 0.10f),
+                                Color.Black.copy(alpha = styleSpec.imageOverlayStartAlpha),
+                                Color.Black.copy(alpha = styleSpec.imageOverlayMiddleAlpha),
+                                Color.Black.copy(alpha = styleSpec.imageOverlayEndAlpha),
                             )
                         )
                     )
@@ -356,19 +460,54 @@ fun ModuleBanner(
                         }
                     }
                 }
-                else -> { // minimal: one quiet circle
-                    drawCircle(
-                        color = ink.copy(alpha = 0.08f),
-                        radius = size.height * 0.62f,
-                        center = Offset(size.width * 0.92f, size.height * 0.5f),
-                    )
-                }
+                else -> Unit // Minimal intentionally has no decorative pattern.
             }
-            if (style == ModuleBannerStyle.Glass) {
+            if (styleSpec.frostedLayers) {
+                // Simulated glassmorphism: translucent layers and highlights,
+                // not a real backdrop blur.
                 drawRect(
-                    color = Color.White.copy(alpha = 0.10f),
-                    topLeft = Offset(size.width * 0.58f, 0f),
-                    size = androidx.compose.ui.geometry.Size(size.width * 0.42f, size.height),
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.30f),
+                            Color.White.copy(alpha = 0.08f),
+                            Color.Transparent,
+                        )
+                    ),
+                    size = androidx.compose.ui.geometry.Size(size.width, size.height * 0.58f),
+                )
+                val highlight = Path().apply {
+                    moveTo(size.width * 0.46f, 0f)
+                    lineTo(size.width * 0.72f, 0f)
+                    lineTo(size.width * 0.52f, size.height)
+                    lineTo(size.width * 0.30f, size.height)
+                    close()
+                }
+                drawPath(
+                    path = highlight,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.24f),
+                            Color.White.copy(alpha = 0.04f),
+                        )
+                    ),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.20f),
+                    radius = size.height * 0.46f,
+                    center = Offset(size.width * 0.84f, size.height * 0.18f),
+                    style = Stroke(width = 1.4f),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.14f),
+                    radius = size.height * 0.30f,
+                    center = Offset(size.width * 0.66f, size.height * 0.92f),
+                    style = Stroke(width = 1.1f),
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.42f),
+                    start = Offset(0f, 1f),
+                    end = Offset(size.width, 1f),
+                    strokeWidth = 1.4f,
                 )
             }
         }
@@ -383,10 +522,11 @@ fun ModuleBanner(
                 modifier = Modifier
                     .size(if (compact) 36.dp else 54.dp)
                     .clip(CircleShape)
-                    .background(
-                        Color.White.copy(
-                            alpha = if (style == ModuleBannerStyle.Glass) 0.30f else 0.20f
-                        )
+                    .background(Color.White.copy(alpha = styleSpec.iconContainerAlpha))
+                    .border(
+                        width = if (style == ModuleBannerStyle.Glass) 1.dp else 0.5.dp,
+                        color = Color.White.copy(alpha = styleSpec.iconBorderAlpha),
+                        shape = CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -424,9 +564,9 @@ fun ModuleBanner(
                     modifier = Modifier.weight(1f),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    BannerChip(status)
-                    if (hasUpdate) BannerChip("UPDATE")
-                    if (module.metamodule) BannerChip("META")
+                    BannerChip(status, styleSpec)
+                    if (hasUpdate) BannerChip("UPDATE", styleSpec)
+                    if (module.metamodule) BannerChip("META", styleSpec)
                 }
             } else {
                 // Large is the card header: name/author/version live here and
@@ -463,10 +603,10 @@ fun ModuleBanner(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    BannerChip(status)
-                    if (hasUpdate) BannerChip("UPDATE")
-                    if (module.metamodule) BannerChip("META")
-                    if (module.hasWebUi) BannerChip("WEBUI")
+                    BannerChip(status, styleSpec)
+                    if (hasUpdate) BannerChip("UPDATE", styleSpec)
+                    if (module.metamodule) BannerChip("META", styleSpec)
+                    if (module.hasWebUi) BannerChip("WEBUI", styleSpec)
                 }
             }
         }
@@ -474,7 +614,8 @@ fun ModuleBanner(
 }
 
 @Composable
-private fun BannerChip(text: String) {
+private fun BannerChip(text: String, styleSpec: ModuleBannerStyleSpec) {
+    val chipColor = if (styleSpec.frostedLayers) Color.White else Color.Black
     Text(
         text = text,
         color = Color.White,
@@ -483,7 +624,13 @@ private fun BannerChip(text: String) {
         maxLines = 1,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color.Black.copy(alpha = 0.34f))
+            .background(chipColor.copy(alpha = styleSpec.chipContainerAlpha))
+            .border(
+                width = 0.5.dp,
+                color = Color.White.copy(alpha = styleSpec.chipBorderAlpha),
+                shape = RoundedCornerShape(999.dp),
+            )
             .padding(horizontal = 8.dp, vertical = 3.dp),
     )
 }
+

@@ -1,6 +1,8 @@
 package me.weishu.kernelsu.ui.screen.module
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModuleBannerCategoryTest {
@@ -83,5 +85,23 @@ class ModuleBannerCategoryTest {
                 description = "Overlay tema dan ikon",
             ),
         )
+    }
+    @Test
+    fun `minimal and glass styles are visually distinct`() {
+        val minimal = moduleBannerStyleSpec(ModuleBannerStyle.Minimal)
+        val glass = moduleBannerStyleSpec(ModuleBannerStyle.Glass)
+
+        assertEquals(-1, minimal.pattern)
+        assertFalse(minimal.frostedLayers)
+        assertTrue(minimal.saturation < glass.saturation)
+        assertTrue(minimal.endHueShift < 16f)
+
+        assertEquals(0, glass.pattern)
+        assertTrue(glass.frostedLayers)
+        assertTrue(glass.endHueShift > 96f)
+        assertTrue(glass.iconContainerAlpha > minimal.iconContainerAlpha)
+        assertTrue(glass.iconBorderAlpha > minimal.iconBorderAlpha)
+        assertTrue(glass.chipBorderAlpha > minimal.chipBorderAlpha)
+        assertTrue(glass.outerBorderAlpha > minimal.outerBorderAlpha)
     }
 }
