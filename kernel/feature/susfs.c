@@ -357,7 +357,7 @@ out_free:
  * file type. Root (uid < 10000) and feature/sub-toggle OFF always get
  * the untouched original result.
  *
- * Mechanism: resolve the target path first (user_path_at on dirfd +
+ * Mechanism: resolve the target path first (kern_path on dirfd +
  * pathname, honouring AT_SYMLINK_NOFOLLOW; AT_EMPTY_PATH resolves the
  * dirfd itself), run the original syscall, then rewrite the struct in
  * the user buffer. Any resolution or copy failure fails open with the
@@ -396,12 +396,16 @@ static bool susfs_kstat_path_match(const char *path)
 }
 
 /* Canonical absolute path of dirfd+pathname, or NULL (fail open).
- * Caller kfrees. Handles AT_EMPTY_PATH with an empty/NULL pathname. */
+ * Caller kfrees. Handles AT_EMPTY_PATH with an empty/NULL pathname.
+ * Uses kern_path (exported, already used elsewhere in this module)
+ * rather than user_path_at, which is not available to LKM builds on
+ * every KMI; relative paths are joined onto the dirfd's own path. */
 static char *susfs_resolve_stat_path(int dirfd, const char __user *pathname, int flags)
 {
     struct path path;
-    char *buf, *resolved;
+    char *buf, *name, *joined, *resolved;
     unsigned int lookup = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : LOOKUP_FOLLOW;
+    long nlen;
     int ret;
 
     buf = kmalloc(PATH_MAX, GFP_KERNEL);
@@ -425,7 +429,7 @@ static char *susfs_resolve_stat_path(int dirfd, const char __user *pathname, int
                 return NULL;
             }
             memmove(buf, resolved, strlen(resolved) + 1);
-            return buf;
+            goto strip_deleted;
         }
     }
 
@@ -433,7 +437,54 @@ static char *susfs_resolve_stat_path(int dirfd, const char __user *pathname, int
         kfree(buf);
         return NULL;
     }
-    ret = user_path_at(dirfd, pathname, lookup, &path);
+    name = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!name) {
+        kfree(buf);
+        return NULL;
+    }
+    nlen = strncpy_from_user(name, pathname, PATH_MAX);
+    if (nlen <= 0 || nlen >= PATH_MAX) {
+        kfree(name);
+        kfree(buf);
+        return NULL;
+    }
+
+    joined = name;
+    if (name[0] != '/') {
+        struct file *file = NULL;
+        char *dir;
+
+        if (dirfd == AT_FDCWD) {
+            /* kern_path resolves relative to cwd itself. */
+            goto lookup;
+        }
+        file = fget(dirfd);
+        if (!file) {
+            kfree(name);
+            kfree(buf);
+            return NULL;
+        }
+        dir = d_path(&file->f_path, buf, PATH_MAX);
+        fput(file);
+        if (IS_ERR(dir)) {
+            kfree(name);
+            kfree(buf);
+            return NULL;
+        }
+        joined = kmalloc(PATH_MAX, GFP_KERNEL);
+        if (!joined || snprintf(joined, PATH_MAX, "%s/%s", dir, name) >= PATH_MAX) {
+            kfree(joined);
+            kfree(name);
+            kfree(buf);
+            return NULL;
+        }
+    }
+
+lookup:
+    ret = kern_path(joined, lookup, &path);
+    if (joined != name)
+        kfree(joined);
+    kfree(name);
     if (ret) {
         kfree(buf);
         return NULL;
@@ -445,6 +496,7 @@ static char *susfs_resolve_stat_path(int dirfd, const char __user *pathname, int
         return NULL;
     }
     memmove(buf, resolved, strlen(resolved) + 1);
+strip_deleted:
     /* Strip the " (deleted)" suffix d_path appends, as in getdents64. */
     {
         size_t len = strlen(buf);
