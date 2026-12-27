@@ -697,7 +697,6 @@ long __nocfi ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs)
     return ret;
 }
 
-
 /*
  * spoof uname/cmdline (Batch C, third feature).
  *
@@ -1221,9 +1220,9 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
             const char *name;
             char *dst;
         } fields[] = {
-            { "uname.sysname=", susfs_spoof_sysname },   { "uname.nodename=", susfs_spoof_nodename },
-            { "uname.release=", susfs_spoof_release },   { "uname.version=", susfs_spoof_version },
-            { "uname.machine=", susfs_spoof_machine },   { "uname.domainname=", susfs_spoof_domainname },
+            { "uname.sysname=", susfs_spoof_sysname }, { "uname.nodename=", susfs_spoof_nodename },
+            { "uname.release=", susfs_spoof_release }, { "uname.version=", susfs_spoof_version },
+            { "uname.machine=", susfs_spoof_machine }, { "uname.domainname=", susfs_spoof_domainname },
         };
         size_t i;
 
