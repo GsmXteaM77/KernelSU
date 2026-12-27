@@ -47,6 +47,10 @@ interface SettingsRepository {
     fun isSelinuxHideEnabled(): Boolean
     fun setSelinuxHideEnabled(enabled: Boolean): Int
 
+    suspend fun getSusfsStatus(): String
+    fun isSusfsEnabled(): Boolean
+    fun setSusfsEnabled(enabled: Boolean): Int
+
     suspend fun getSulogStatus(): String
     suspend fun getSulogPersistValue(): Long?
     suspend fun getSulogValue(): Long?

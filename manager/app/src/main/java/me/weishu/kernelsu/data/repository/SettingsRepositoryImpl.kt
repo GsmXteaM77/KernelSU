@@ -204,6 +204,12 @@ class SettingsRepositoryImpl : SettingsRepository {
 
     override fun setSelinuxHideEnabled(enabled: Boolean): Int = Natives.setSelinuxHideEnabled(enabled)
 
+    override suspend fun getSusfsStatus(): String = getFeatureStatus("susfs")
+
+    override fun isSusfsEnabled(): Boolean = Natives.isSusfsEnabled()
+
+    override fun setSusfsEnabled(enabled: Boolean): Int = Natives.setSusfsEnabled(enabled)
+
     override suspend fun getSulogStatus(): String = getFeatureStatus("sulog")
 
     override suspend fun getSulogPersistValue(): Long? = getFeaturePersistValue("sulog")
