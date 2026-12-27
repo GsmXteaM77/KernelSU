@@ -154,3 +154,6 @@ val LocalEnableFloatingBottomBar = staticCompositionLocalOf { false }
 val LocalEnableNavigationBadge = staticCompositionLocalOf { true }
 
 val LocalModuleDescriptionMaxLines = staticCompositionLocalOf { 4 }
+
+val LocalModuleBannerMode = staticCompositionLocalOf { 0 }
+val LocalModuleBannerStyle = staticCompositionLocalOf { 0 }

@@ -19,6 +19,8 @@ interface SettingsRepository {
     var navigationRailExpanded: Boolean
     var pageScale: Float
     var moduleDescriptionMaxLines: Int
+    var moduleBannerMode: Int
+    var moduleBannerStyle: Int
     var enableWebDebugging: Boolean
     var moduleSortEnabledFirst: Boolean
     var moduleSortActionFirst: Boolean

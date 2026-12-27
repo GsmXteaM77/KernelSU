@@ -260,6 +260,17 @@
     <string name="settings_key_color_default">Default</string>
     <string name="settings_ui_mode">UI Style</string>
     <string name="settings_ui_mode_summary">Choose the interface style.</string>
+    <string name="settings_module_banner">Module banner</string>
+    <string name="settings_module_banner_summary">Automatic banner on each installed module card.</string>
+    <string name="settings_module_banner_large">Large</string>
+    <string name="settings_module_banner_compact">Compact</string>
+    <string name="settings_module_banner_off">Off</string>
+    <string name="settings_module_banner_style">Module banner style</string>
+    <string name="settings_module_banner_style_summary">Visual style of the automatic module banner.</string>
+    <string name="settings_module_banner_style_auto">Auto</string>
+    <string name="settings_module_banner_style_cyber">Cyber</string>
+    <string name="settings_module_banner_style_minimal">Minimal</string>
+    <string name="settings_module_banner_style_glass">Glass</string>
     <string name="settings_page_scale">Page Scale</string>
     <string name="settings_page_scale_summary">Adjust the global display scale.</string>
     <string name="settings_module_description_max_lines">Module description max lines</string>

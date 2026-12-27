@@ -48,6 +48,8 @@ fun SettingPager(
         onSetUiModeIndex = { index ->
             viewModel.setUiMode(if (index == 0) UiMode.Miuix.value else UiMode.Material.value)
         },
+        onSetModuleBannerMode = viewModel::setModuleBannerMode,
+        onSetModuleBannerStyle = viewModel::setModuleBannerStyle,
         onOpenProfileTemplate = { navigator.push(Route.AppProfileTemplate) },
         onSetSuCompatMode = viewModel::setSuCompatMode,
         onSetKernelUmountEnabled = viewModel::setKernelUmountEnabled,

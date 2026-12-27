@@ -42,6 +42,7 @@ class ModuleRepositoryImpl : ModuleRepository {
                         metamodule = (obj.optInt("metamodule") != 0) || obj.optBoolean("metamodule"),
                         actionIconPath = obj.optString("actionIcon").takeIf { it.isNotBlank() },
                         webUiIconPath = obj.optString("webuiIcon").takeIf { it.isNotBlank() },
+                        bannerPath = obj.optString("banner").takeIf { it.isNotBlank() },
                         preinit = obj.optString("preinit")
                     )
                 }.toList()

@@ -254,6 +254,17 @@
     <string name="settings_key_color_default">Bawaan</string>
     <string name="settings_ui_mode">Gaya antarmuka</string>
     <string name="settings_ui_mode_summary">Pilih gaya antarmuka</string>
+    <string name="settings_module_banner">Banner modul</string>
+    <string name="settings_module_banner_summary">Banner otomatis di setiap kartu modul terpasang.</string>
+    <string name="settings_module_banner_large">Besar</string>
+    <string name="settings_module_banner_compact">Kompak</string>
+    <string name="settings_module_banner_off">Mati</string>
+    <string name="settings_module_banner_style">Gaya banner modul</string>
+    <string name="settings_module_banner_style_summary">Gaya visual banner otomatis modul.</string>
+    <string name="settings_module_banner_style_auto">Otomatis</string>
+    <string name="settings_module_banner_style_cyber">Cyber</string>
+    <string name="settings_module_banner_style_minimal">Minimal</string>
+    <string name="settings_module_banner_style_glass">Glass</string>
     <string name="settings_page_scale">Skala tampilan</string>
     <string name="settings_page_scale_summary">Sesuaikan skala tampilan</string>
     <string name="settings_module_description_max_lines">Batas baris deskripsi modul</string>

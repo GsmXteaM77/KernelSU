@@ -1073,6 +1073,49 @@ fn resolve_module_icon_path(
     }
 }
 
+fn resolve_module_banner_path(module_prop_map: &mut HashMap<String, String>, module_path: &Path) {
+    // Never trust a banner path from module.prop. Only fixed file names in
+    // the module directory are exposed to the Manager.
+    module_prop_map.remove("banner");
+    let Ok(module_dir) = module_path.canonicalize() else {
+        return;
+    };
+    // Priority: bitmap banners first so existing modules keep their
+    // current banner; banner.svg is used only when no bitmap exists.
+    for file_name in [
+        "banner.webp",
+        "banner.png",
+        "banner.jpg",
+        "banner.jpeg",
+        "banner.svg",
+    ] {
+        let candidate = module_path.join(file_name);
+        let Ok(canonical) = candidate.canonicalize() else {
+            continue;
+        };
+        if !canonical.starts_with(&module_dir) || !canonical.is_file() {
+            continue;
+        }
+        let Ok(metadata) = canonical.metadata() else {
+            continue;
+        };
+        // SVG is XML that the Manager must parse and rasterize, so it
+        // gets a tighter cap than ready-to-decode bitmap banners.
+        let max_len = if file_name == "banner.svg" {
+            2 * 1024 * 1024
+        } else {
+            8 * 1024 * 1024
+        };
+        if metadata.len() == 0 || metadata.len() > max_len {
+            continue;
+        }
+        if let Some(path) = canonical.to_str() {
+            module_prop_map.insert("banner".to_owned(), path.to_owned());
+            return;
+        }
+    }
+}
+
 fn list_module(path: &str) -> Vec<HashMap<String, String>> {
     // Load all module configs once to minimize I/O overhead
     let all_configs = match crate::module_config::get_all_module_configs() {
@@ -1143,6 +1186,7 @@ fn list_module(path: &str) -> Vec<HashMap<String, String>> {
 
         resolve_module_icon_path(&mut module_prop_map, "actionIcon", &path);
         resolve_module_icon_path(&mut module_prop_map, "webuiIcon", &path);
+        resolve_module_banner_path(&mut module_prop_map, &path);
 
         // Apply module config overrides and extract managed features
         if let Some(module_id) = module_prop_map.get("id")

@@ -140,6 +140,8 @@ import me.weishu.kernelsu.ui.component.material.SearchAppBar
 import me.weishu.kernelsu.ui.component.material.SnackBarHost
 import me.weishu.kernelsu.ui.component.material.TonalCard
 import me.weishu.kernelsu.ui.component.statustag.StatusTag
+import me.weishu.kernelsu.ui.theme.LocalModuleBannerMode
+import me.weishu.kernelsu.ui.theme.LocalModuleBannerStyle
 import me.weishu.kernelsu.ui.theme.LocalModuleDescriptionMaxLines
 import me.weishu.kernelsu.ui.util.reboot
 import top.yukonga.miuix.kmp.nav.gesture.WindowNavigationEventBridge
@@ -731,6 +733,17 @@ private fun ModuleItem(
         Column(
             modifier = Modifier.padding(16.dp, 14.dp, 16.dp, 10.dp)
         ) {
+            val bannerMode = ModuleBannerMode.fromValue(LocalModuleBannerMode.current)
+            if (bannerMode != ModuleBannerMode.Off) {
+                ModuleBanner(
+                    module = module,
+                    mode = bannerMode,
+                    hasUpdate = updateUrl.isNotEmpty(),
+                    style = ModuleBannerStyle.fromValue(LocalModuleBannerStyle.current),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -738,30 +751,33 @@ private fun ModuleItem(
                 val moduleVersion = stringResource(id = R.string.module_version)
                 val moduleAuthor = stringResource(id = R.string.module_author)
 
-                Column(
-                    modifier = Modifier.fillMaxWidth(0.8f)
-                ) {
-                    Text(
-                        text = module.name,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.titleMedium,
-                        lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
-                        textDecoration = textDecoration,
-                    )
+                // Large banner is the header; do not repeat name/version/author below.
+                if (bannerMode != ModuleBannerMode.Large) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(0.8f)
+                    ) {
+                        Text(
+                            text = module.name,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleMedium,
+                            lineHeight = MaterialTheme.typography.bodySmall.lineHeight,
+                            textDecoration = textDecoration,
+                        )
 
-                    Text(
-                        text = "$moduleVersion: ${module.version}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        textDecoration = textDecoration
-                    )
+                        Text(
+                            text = "$moduleVersion: ${module.version}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            textDecoration = textDecoration
+                        )
 
-                    Text(
-                        text = "$moduleAuthor: ${module.author}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        textDecoration = textDecoration
-                    )
+                        Text(
+                            text = "$moduleAuthor: ${module.author}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            textDecoration = textDecoration
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -815,7 +831,7 @@ private fun ModuleItem(
             }
 
             Row(modifier = Modifier.padding(vertical = 4.dp)) {
-                if (module.metamodule) {
+                if (module.metamodule && bannerMode != ModuleBannerMode.Large) {
                     StatusTag(
                         "META",
                         modifier = Modifier.padding(bottom = 4.dp),
