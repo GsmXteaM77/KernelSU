@@ -34,6 +34,7 @@
 #include "hook/patch_memory.h"
 #include "ksu.h"
 #include "policy/feature.h"
+#include "feature/susfs.h"
 #include "hook/lsm_hook.h"
 #include "compat/jailbreak.h"
 #include "util.h"
@@ -365,6 +366,11 @@ static int __nocfi my_inode_setxattr(struct dentry *dentry, const char *name, co
     struct common_audit_data ad;
     u32 sid = current_sid(), newsid, backup_sid;
     int rc, backup_rc;
+
+    // SusFS dispatch (Batch A: no-op while OFF), single slot owner here.
+    rc = ksu_susfs_inode_setxattr(dentry, name);
+    if (rc)
+        return rc;
 
     if (likely(current_uid().val < 10000) || strcmp(name, XATTR_NAME_SELINUX))
         goto call_orig;

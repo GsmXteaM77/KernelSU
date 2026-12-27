@@ -1,0 +1,165 @@
+# Rencana Integrasi SusFS ke KernelSU Samsung (Tahap 1 — Pemetaan)
+
+Tanggal: 2026-12-27. Status: pemetaan saja, belum ada kode diubah, belum push.
+Target perangkat: Samsung SM-X115, Android 16, kernel 6.12, KMI android16-6.12,
+root late-load sementara (bootloader terkunci), KernelSU Samsung samsung-v2.12,
+Manager 32837.
+
+## 1. Struktur kernel/ saat ini
+
+- `kernel/core/init.c` — entry init/exit LKM; memanggil `init_jailbreak()`
+  lalu `ksu_selinux_hide_init()` (baris 137–169), exit urutan terbalik.
+- `kernel/feature/` — sucompat, kernel_umount, module_blacklist, sulog,
+  adb_root, shell_su_adb_only, selinux_hide (1.706 baris).
+- `kernel/hook/` — lsm_hook.c/.h (475 baris), syscall_hook_manager,
+  setuid_hook, tp_marker, patch_memory per arsitektur.
+- `kernel/compat/` — jailbreak.c/.h, kdp.c (235), defex.c (25), rkp.c (545).
+- `kernel/selinux/`, `kernel/policy/` (allowlist, app_profile, feature),
+  `kernel/supercall/` (dispatch/perm), `kernel/runtime/`, `kernel/infra/`
+  (symbol_resolver, btf_parser), `kernel/preinit/`.
+- Build: `kernel/Kbuild` daftar `kernelsu-objs`, satu `kernelsu.o` →
+  `obj-$(CONFIG_KSU)`. `kernel/Kconfig` hanya KSU, KSU_DEBUG,
+  KSU_DISABLE_MANAGER, KSU_DISABLE_POLICY, KSU_X86_PATCH_SYSCALL_DISPATCHER.
+  Belum ada CONFIG_KSU_SUSFS apa pun.
+- CI: `.github/workflows/build-lkm.yml` matrix KMI termasuk android16-6.12;
+  `ddk-lkm.yml` build kernelsu.ko per KMI; release.yml rilis dari tag.
+- UAPI feature: `uapi/feature.h` KSU_FEATURE_* 0–6 (SU_COMPAT,
+  KERNEL_UMOUNT, SULOG, ADB_ROOT, SELINUX_HIDE=4, …, SHELL_SU_ADB_ONLY=6),
+  toggle lewat KSU_IOCTL_GET/SET_FEATURE.
+
+## 2. Titik hook LSM dan selinux_hide (inti konflik)
+
+- `kernel/hook/lsm_hook.h`: dua API.
+  1. `ksu_lsm_hook()` — patch slot hook LSM yang sudah ada: mencari entry
+     yang menunjuk target_name, mengganti replacement, menyimpan original.
+     Kernel 6.12 memakai `struct lsm_static_calls_table`.
+  2. `ksu_register_lsm_hook()` — chaining lewat slot BPF LSM
+     (`bpf_lsm_<hook>`), replacement bisa memanggil original.
+  Registry global, `ksu_lsm_hook_exit()` restore urutan terbalik.
+- `kernel/feature/selinux_hide.c` sudah memiliki DUA slot LSM:
+  - `setprocattr` → target `selinux_setprocattr` (baris 215, init 647)
+  - `inode_setxattr` → target `selinux_inode_setxattr` (baris 453, init 660)
+  Keduanya memakai `ksu_lsm_hook()` (patch slot SELinux langsung), dan
+  call-through-nya wajib lewat stub RKP bila `ksu_rkp_key` aktif
+  (`ksu_rkp_get_stub(original)`, baris 652–667), kalau tidak EIO/no
+  call-through dan init gagal.
+- Ini persis kegagalan uji 2026-12-17: SusFS modul terpisah mencoba
+  mengambil slot inode_setxattr yang sudah ditempati KernelSU → EINVAL.
+  Kesimpulan: SusFS TIDAK boleh jadi LKM terpisah di perangkat ini;
+  handler SusFS untuk inode_setxattr/post_setxattr harus didispatch dari
+  dalam `my_inode_setxattr` yang sudah ada (satu pemilik slot), atau
+  memakai jalur BPF chaining `ksu_register_lsm_hook()` bila slot BPF
+  tersedia — opsi pertama lebih pasti karena sudah terbukti di SM-X115.
+
+## 3. RKP / KDP / DEFEX
+
+- `kernel/compat/rkp.c`: branch-patch teks kernel dengan stub pool,
+  owner token, restore; `ksu_rkp_branch_patch()`, `ksu_rkp_get_stub()`,
+  static key `ksu_rkp_key`. Setiap hook baru yang memanggil fungsi kernel
+  asli yang dilindungi RKP WAJIB call-through lewat stub, pola sama
+  seperti selinux_hide. Hook SusFS yang menyentuh teks/fs kernel
+  (sus_path, sus_mount, kstat) berisiko ditolak/di-panic RKP bila
+  patch-nya tidak lewat mekanisme ini.
+- `kernel/compat/kdp.c`: proteksi cred, `ksu_kdp_key`; jalur su/escape
+  sudah KDP-aware. SusFS tidak boleh mengubah cred di luar jalur ini.
+- `kernel/compat/defex.c`: patch `task_defex_enforce` → allow, lewat
+  `ksu_rkp_branch_patch`. Kecil, tapi membuktikan DEFEX aktif dan
+  branch-patch adalah satu-satunya jalur patch teks yang diterima.
+- `kernel/compat/jailbreak.c`: orkestrasi init rkp/kdp/defex.
+
+## 4. SusFS v2.4.0 dan model LKM (riset)
+
+- Upstream simonpunk/susfs4ksu v2.4.0, branch gki-android16-6.12 cocok
+  KMI perangkat; sinkron KernelSU v3.3.1+, Manager ≥32620 (kita 32837).
+  CATATAN AKSES: gitlab.com terblokir kebijakan fetch di sesi ini, jadi
+  kode upstream belum dibaca langsung; pemetaan ini dari dokumentasi
+  publik. Batch pertama wajib mengambil source-nya (clone manual oleh
+  pengguna/CI) sebelum porting.
+- Arsitektur upstream: patch kernel (fs/susfs.c, include/linux/susfs.h,
+  hook fs/exec/open/stat) + patch sisi KernelSU
+  (10_enable_susfs_for_ksu.patch) + tool userspace ksu_susfs.
+  Model patch kernel permanen TIDAK bisa di SM-X115 (bootloader terkunci).
+- Model LKM yang terbukti di komunitas: inforcqb/susfs4ksu-for-lkm,
+  `susfs_guard_lkm.ko` per KMI termasuk android16-6.12, dimuat lewat
+  `ksud insmod`, kontrol via node /proc/susfs_* (path, kstat,
+  hide_mounts, hide_modules, map, opath, open_redirect, priority_uid,
+  avc_spoof, enable_log). KernelSU-Next mengadopsinya (PR #1738):
+  backend LSM terpusat `ksu_register_lsm_hook`, kprobe/kretprobe per
+  fitur, inline hook dengan fallback LSM.
+- Peringatan Samsung dari PR itu: kernel vendor Samsung punya PXN di
+  area vmalloc trampoline dan perbedaan va_bits/page-table yang pernah
+  bikin hook install gagal EINVAL. SM-X115 kernel 6.12 harus diverifikasi
+  khusus, tidak bisa diasumsikan sama GKI murni.
+
+## 5. Keputusan arsitektur yang diusulkan
+
+Integrasi menyatu di LKM KernelSU Samsung yang sama (bukan .ko terpisah),
+mengikuti pola feature/ yang ada:
+
+- Direktori baru `kernel/feature/susfs/` (susfs.c, sus_path.c,
+  sus_mount.c, sus_kstat.c, susfs.h) diporting dari susfs4ksu-for-lkm
+  v2.4.0-r7 / upstream v2.4.0, lisensi GPL dipertahankan, kredit simonpunk
+  dan inforcqb dicantumkan.
+- inode_setxattr: dispatch SusFS di dalam `my_inode_setxattr`
+  selinux_hide.c, satu pemilik slot. setprocattr tidak disentuh.
+- Hook lain (inode_permission, vfs_getattr, xattr family) lewat
+  `ksu_register_lsm_hook()` yang sudah ada; kprobe hanya bila LSM tidak
+  cukup, dan wajib rollback bersih.
+- Semua call-through fungsi asli lewat stub RKP bila ksu_rkp_key aktif.
+- Toggle fitur baru `KSU_FEATURE_SUSFS = 7` di uapi/feature.h +
+  policy/feature.c, default OFF. Kontrol aturan: node /proc/susfs_*
+  kompatibel tool ksu_susfs, atau supercall baru — putuskan di batch 2.
+- Kconfig `CONFIG_KSU_SUSFS` default n; Kbuild tambah objek bersyarat.
+  Build tanpa flag harus identik perilaku samsung-v2.12.
+
+## 6. File yang akan disentuh (per batch)
+
+Batch A (skeleton, fitur mati):
+- baru: kernel/feature/susfs/{susfs.c,susfs.h}
+- kernel/Kconfig, kernel/Kbuild, uapi/feature.h, kernel/policy/feature.c
+- kernel/core/init.c (init/exit bersyarat, default tidak jalan)
+
+Batch B (sus_path + sus_mount):
+- kernel/feature/susfs/{sus_path.c,sus_mount.c}
+- kernel/feature/selinux_hide.c (dispatch inode_setxattr)
+- kernel/hook/lsm_hook.c hanya bila registry perlu diperluas
+
+Batch C (kstat, open_redirect, spoof uname/cmdline, avc_spoof):
+- kernel/feature/susfs/*.c tambahan, userspace/ksud bila supercall dipilih
+- manager/ hanya bila toggle UI ditambah
+
+Tidak disentuh: kernel/compat/{rkp,kdp,defex}.c kecuali terbukti perlu,
+dan perubahan di sana wajib batch tersendiri.
+
+## 7. Urutan batch dan gerbang uji
+
+1. Batch A: skeleton + CI hijau semua KMI, perilaku identik v2.12.
+   Uji SM-X115: late-load, soft reboot 2x, modul aktif normal.
+2. Batch B: sus_path + sus_mount, default OFF, diaktifkan manual.
+   Uji: path/mount tersembunyi dari aplikasi non-root, root tetap lihat,
+   SELinux hide tetap policyload bersih, tidak ada panic/denial baru.
+3. Batch C: fitur sisa satu per satu, tiap fitur toggle sendiri.
+4. Rilis samsung-v2.13 hanya sesudah Batch B lolos; changelog ditulis.
+
+## 8. Kriteria uji SM-X115 (tiap batch, satu kali jalan)
+
+- Late-load sukses, `su -c id` uid=0, Manager status normal.
+- Soft reboot 1x per sesi root normal, modul 7 aktif, YouTube normal.
+- SELinux hide: aplikasi melihat policy bersih seperti v2.12.
+- SusFS ON: `ksu_susfs show version` v2.4.0, sus_path menyembunyikan
+  path uji dari aplikasi, sus_mount menyembunyikan mount modul.
+- Tidak ada panic, bootloop, atau log RKP/DEFEX baru di dmesg.
+- Rollback: matikan toggle / reboot tanpa late-load = kembali bersih,
+  karena root sementara ini justru pengaman utama eksperimen.
+
+## 9. Risiko terbuka
+
+- Source upstream GitLab belum terakses di sesi ini (fetch terblokir);
+  porting tidak boleh mulai sebelum source v2.4.0 gki-android16-6.12
+  dan/atau susfs4ksu-for-lkm dibaca langsung.
+- RKP menolak patch teks SusFS di luar stub pool → fitur tertentu
+  mungkin harus dibuang, bukan dipaksa.
+- PXN/va_bits Samsung 6.12 belum terverifikasi untuk trampoline inline;
+  utamakan LSM hook, inline hanya fallback terukur.
+- Konflik dengan hybrid_mount (metamodule aktif) pada sus_mount.
+- Ukuran LKM naik; pastikan libksud.so tetap memuat varian android16-6.12.
