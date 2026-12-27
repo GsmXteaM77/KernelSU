@@ -163,3 +163,16 @@ dan perubahan di sana wajib batch tersendiri.
   utamakan LSM hook, inline hanya fallback terukur.
 - Konflik dengan hybrid_mount (metamodule aktif) pada sus_mount.
 - Ukuran LKM naik; pastikan libksud.so tetap memuat varian android16-6.12.
+
+## Batch B (2026-12-27, lokal, belum push, belum uji perangkat)
+- Gerbang source lolos: upstream gitlab simonpunk/susfs4ksu branch
+  gki-android16-6.12 terbaca, SUSFS_VERSION v2.4.0; model LKM
+  inforcqb/susfs4ksu-for-lkm terbaca (sus_path.c/sus_mount.c besar,
+  kontrol /proc). Implementasi ini adaptasi in-LKM, bukan port verbatim.
+- sus_path + sus_mount default OFF di kernel/feature/susfs.c; aturan via
+  /proc/susfs_path dan /proc/susfs_mount (root, hide_mounts=0/1).
+- inode_permission satu pemilik slot, call-through original via stub RKP
+  bila aktif; tanpa call-through hook dibatalkan dan fitur tidak bisa ON.
+- Tanpa trampoline inline (hindari PXN/va_bits Samsung).
+- Belum terverifikasi: build CI, uji SM-X115, konflik hybrid_mount,
+  dentry alias path untuk mountpoint.
