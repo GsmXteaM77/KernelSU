@@ -1073,10 +1073,7 @@ fn resolve_module_icon_path(
     }
 }
 
-fn resolve_module_banner_path(
-    module_prop_map: &mut HashMap<String, String>,
-    module_path: &Path,
-) {
+fn resolve_module_banner_path(module_prop_map: &mut HashMap<String, String>, module_path: &Path) {
     // Never trust a banner path from module.prop. Only fixed file names in
     // the module directory are exposed to the Manager.
     module_prop_map.remove("banner");
