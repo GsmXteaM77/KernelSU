@@ -249,3 +249,22 @@ bool is_selinux_hide_enabled() {
     }
     return value != 0;
 }
+
+int set_susfs_enabled(bool enabled) {
+    if (!set_feature(KSU_FEATURE_SUSFS, enabled ? 1 : 0)) {
+        return -errno;
+    }
+    return 0;
+}
+
+bool is_susfs_enabled() {
+    uint64_t value = 0;
+    bool supported = false;
+    if (!get_feature(KSU_FEATURE_SUSFS, &value, &supported)) {
+        return false;
+    }
+    if (!supported) {
+        return false;
+    }
+    return value != 0;
+}

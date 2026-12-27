@@ -94,6 +94,15 @@ object Natives {
     external fun setSelinuxHideEnabled(enabled: Boolean): Int
 
     /**
+     * SusFS root hiding (sus_path / sus_mount), default off.
+     *  0: disabled
+     *  1: enabled
+     *  negative : error
+     */
+    external fun isSusfsEnabled(): Boolean
+    external fun setSusfsEnabled(enabled: Boolean): Int
+
+    /**
      * Get the user name for the uid.
      */
     external fun getUserName(uid: Int): String?
