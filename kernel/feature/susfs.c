@@ -592,7 +592,7 @@ bool ksu_susfs_kstat_prepare_newfstatat(const struct pt_regs *regs)
     if (!susfs_kstat_active())
         return false;
     path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
-                                   (int)PT_REGS_PARM4(regs));
+                                   (int)PT_REGS_SYSCALL_PARM4(regs));
     if (!path)
         return false;
     match = susfs_kstat_path_match(path);
