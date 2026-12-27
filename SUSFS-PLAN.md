@@ -359,9 +359,8 @@ dan perubahan di sana wajib batch tersendiri.
 - Gerbang verify2 lolos 2026-12-28 di SM-X115 (DirtyFrag late-load,
   Manager PR 32868), commit branch `susfs` c58f51c8, CI Build
   Manager run 52149985224 hijau: PASS=37 FAIL=0 SKIP=3. Tiga SKIP
-  semuanya cek hardlink karena filesystem uji tidak mendukung
-  hardlink; hardlink dengan ini tetap belum terbukti dan tidak
-  ditandai lolos.
+  semuanya cek hardlink karena filesystem folder uji Termux tidak
+  mendukung hardlink; hardlink kemudian diuji terpisah di bawah.
 - Terbukti pada verify2: listing lewat bind-mount parent alias
   menyembunyikan sus_path dan sus_mount dari aplikasi; aplikasi
   tidak bisa me-listing isi mountpoint sus_mount langsung maupun
@@ -375,7 +374,13 @@ dan perubahan di sana wajib batch tersendiri.
   Batch B, sus_kstat, dan open_redirect tetap lolos; cleanup bersih.
   Celah verify1 dengan ini tertutup di perangkat (Final Fix untuk
   celah-celah tersebut).
-- Sisa sesudah verify2: hardlink belum terbukti (SKIP di atas),
-  spoof uname/cmdline ditunda dan belum terverifikasi, avc_spoof
-  belum dikerjakan, dan rilis samsung-v2.13 + changelog belum
-  dilakukan.
+- Hardlink terverifikasi 2026-12-28 di SM-X115 (Manager PR 32868,
+  commit c58f51c8) lewat laporan hardlink2: PASS=12 FAIL=0 SKIP=0
+  di /data/local/tmp, yang mendukung hardlink tidak seperti
+  filesystem folder uji Termux. Inode kedua nama sama; baseline
+  kedua nama terlihat di listing dan terbaca aplikasi; sesudah
+  aturan sus_path kedua nama hilang dari listing dan akses aplikasi
+  ditolak; root tetap bisa membaca lewat hardlink; cleanup bersih.
+- Sisa sesudah hardlink2: spoof uname/cmdline ditunda dan belum
+  terverifikasi, avc_spoof ditunda, dan rilis samsung-v2.13 +
+  changelog belum dilakukan.
