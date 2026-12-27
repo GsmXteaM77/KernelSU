@@ -76,9 +76,20 @@ static bool susfs_path_matches(const char *path, struct list_head *rules)
     size_t len;
 
     list_for_each_entry (rule, rules, list) {
+        size_t plen = strlen(path);
+        const char *tail;
+
         len = strlen(rule->path);
         if (!strncmp(path, rule->path, len) && (path[len] == '\0' || path[len] == '/'))
             return true;
+        /* dentry_path_raw is mount-relative (e.g. /local/tmp/... for
+         * /data/local/tmp/...), so also match when the rule ends with
+         * the observed path at a '/' boundary. */
+        if (plen > 1 && len > plen) {
+            tail = rule->path + (len - plen);
+            if (!strcmp(tail, path) && tail[-1] == '/')
+                return true;
+        }
     }
     return false;
 }
