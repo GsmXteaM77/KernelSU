@@ -206,3 +206,31 @@ dan perubahan di sana wajib batch tersendiri.
   tiap fitur toggle sendiri, termasuk keputusan kontrol aturan
   /proc vs supercall), dan rilis samsung-v2.13 + changelog yang
   menunggu keputusan sesudah Batch B.
+
+## Batch C — sus_kstat (2026-12-27, terimplementasi, menunggu uji perangkat)
+- Fitur pertama Batch C sesuai urutan plan: sus_kstat. Sub-toggle sendiri
+  `kstat=1` via `/proc/susfs_kstat` (pola sama seperti hide_mounts,
+  default OFF, hanya aktif bila toggle utama SusFS ON); aturan path
+  ditulis ke node yang sama, satu path absolut per baris. Toggle utama
+  tetap satu-satunya toggle Manager; sub-toggle per fitur Batch C
+  menghindari churn UAPI/Manager tiap fitur.
+- Mekanisme: tanpa patch teks kernel. Target diresolusi dulu
+  (user_path_at dirfd+pathname, AT_SYMLINK_NOFOLLOW dihormati,
+  AT_EMPTY_PATH = dirfd itu sendiri), syscall asli dijalankan, lalu
+  struct di user buffer ditulis ulang. newfstatat dirantai sesudah
+  sucompat di syscall_event_bridge.c (slot dispatcher sudah milik
+  sucompat); statx dan fstat didaftarkan langsung ke dispatcher.
+  Kegagalan resolusi/copy = fail-open hasil asli. Hanya uid >= 10000;
+  root melihat nilai asli; OFF = perilaku identik.
+- Nilai palsu konsisten antar newfstatat/statx/fstat: ino 40961,
+  dev 253:0, nlink 1 (2 untuk direktori), size 4096, blocks 8,
+  blksize 4096, atime/mtime/ctime (+btime statx) 1700000000.
+  Mode dan uid/gid dipertahankan dari hasil asli. Pencocokan path
+  memakai helper yang sama dengan sus_path (path persis atau direktori
+  induk terdaftar). Aplikasi 32-bit tidak terjangkau dispatcher
+  (sama seperti listing filter).
+- Logika penulisan ulang teruji userspace dengan layout struct stat
+  arm64 (128 byte) dan statx (256 byte): konsistensi antar-struct
+  PASS. Gerbang berikutnya: CI hijau + uji SM-X115 paket test3
+  (baseline asli, sesudah aturan+sub-toggle nilai palsu dari aplikasi,
+  root asli, sub-toggle OFF kembali asli).

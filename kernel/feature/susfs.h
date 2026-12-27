@@ -6,7 +6,8 @@
 struct dentry;
 struct pt_regs;
 
-// SusFS (Batch B): sus_path + sus_mount hiding, default OFF. Access is
+// SusFS (Batch B+C): sus_path + sus_mount hiding and sus_kstat metadata
+// spoofing, default OFF. Access is
 // hidden via the inode_permission LSM slot owned here; directory listings
 // are filtered in the getdents64 syscall hook. The inode_setxattr dispatch
 // point lives in selinux_hide.c my_inode_setxattr(), the single owner of
@@ -22,6 +23,17 @@ int ksu_susfs_inode_setxattr(struct dentry *dentry, const char *name);
 // Filters hidden entries out of directory listings for uid >= 10000 while
 // the feature is ON; exact pass-through otherwise.
 long ksu_susfs_handle_getdents64(int orig_nr, const struct pt_regs *regs);
+
+// sus_kstat (Batch C): fake stat metadata for registered paths, app uids
+// only, sub-toggle kstat=1 via /proc/susfs_kstat (default OFF, requires
+// the main SusFS toggle ON). newfstatat is already owned by sucompat in
+// the dispatcher, so it is chained: prepare() decides the match before
+// the original syscall runs, finish() rewrites the user buffer after a
+// successful result. statx and fstat are registered directly.
+bool ksu_susfs_kstat_prepare_newfstatat(const struct pt_regs *regs);
+void ksu_susfs_kstat_finish_newfstatat(const struct pt_regs *regs, long ret, bool match);
+long ksu_susfs_handle_statx(int orig_nr, const struct pt_regs *regs);
+long ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs);
 
 void ksu_susfs_init(void);
 void ksu_susfs_exit(void);

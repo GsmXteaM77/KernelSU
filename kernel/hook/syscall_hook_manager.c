@@ -243,6 +243,10 @@ void __init ksu_syscall_hook_manager_init(void)
     ksu_register_syscall_hook(__NR_newfstatat, ksu_hook_newfstatat);
     ksu_register_syscall_hook(__NR_faccessat, ksu_hook_faccessat);
     ksu_register_syscall_hook(__NR_getdents64, ksu_susfs_handle_getdents64);
+#ifdef __NR_statx
+    ksu_register_syscall_hook(__NR_statx, ksu_susfs_handle_statx);
+#endif
+    ksu_register_syscall_hook(__NR_fstat, ksu_susfs_handle_fstat);
 
 #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
     ksu_register_sys_enter();
@@ -271,6 +275,10 @@ void __exit ksu_syscall_hook_manager_exit(void)
     ksu_unregister_syscall_hook(__NR_newfstatat);
     ksu_unregister_syscall_hook(__NR_faccessat);
     ksu_unregister_syscall_hook(__NR_getdents64);
+#ifdef __NR_statx
+    ksu_unregister_syscall_hook(__NR_statx);
+#endif
+    ksu_unregister_syscall_hook(__NR_fstat);
 
     ksu_syscall_hook_exit();
 

@@ -17,6 +17,12 @@
  * - Rules are added at runtime via /proc/susfs_path and /proc/susfs_mount
  *   (root only). Nothing is hidden until the feature toggle is turned ON
  *   and rules exist.
+ * - Batch C sus_kstat: stat/statx/fstat results for registered paths are
+ *   rewritten in the user buffer after the original syscall, from the
+ *   same dispatcher (newfstatat is chained after sucompat in
+ *   hook/syscall_event_bridge.c). No kernel text patching. Sub-toggle
+ *   kstat=1 via /proc/susfs_kstat, default OFF, only while the main
+ *   SusFS toggle is ON and only for uid >= 10000; root sees real values.
  * - Directory listings are filtered in the getdents64 syscall hook
  *   (dispatcher in hook/syscall_hook_manager.c): LSM has no readdir hook,
  *   and filtering the linux_dirent64 records the original syscall already
@@ -30,13 +36,17 @@
 #include <linux/dcache.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/fcntl.h>
+#include <linux/kdev_t.h>
 #include <linux/limits.h>
 #include <linux/list.h>
 #include <linux/stddef.h>
 #include <linux/spinlock.h>
+#include <linux/namei.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/stat.h>
 #include <linux/static_key.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -59,6 +69,7 @@
 static DEFINE_STATIC_KEY_FALSE(ksu_susfs_key);
 static bool susfs_hook_installed;
 static bool susfs_hide_mounts;
+static bool susfs_kstat_enabled;
 
 struct susfs_rule {
     struct list_head list;
@@ -67,9 +78,11 @@ struct susfs_rule {
 
 static LIST_HEAD(susfs_path_rules);
 static LIST_HEAD(susfs_mount_rules);
+static LIST_HEAD(susfs_kstat_rules);
 static DEFINE_SPINLOCK(susfs_rules_lock);
 static unsigned int susfs_path_count;
 static unsigned int susfs_mount_count;
+static unsigned int susfs_kstat_count;
 
 bool ksu_susfs_enabled(void)
 {
@@ -331,6 +344,270 @@ out_free:
     return ret;
 }
 
+/*
+ * sus_kstat (Batch C, first feature).
+ *
+ * Registered paths (exact path or a parent directory of the target, same
+ * matching helper as sus_path) report consistent fake metadata to app
+ * uids: ino/dev/nlink/size/blocks/blksize and atime/mtime/ctime (plus
+ * statx btime) are replaced with the constants below, identical for
+ * newfstatat, statx and fstat so cross-checks agree. Mode type/permissions
+ * and uid/gid are kept from the real result to stay plausible for the
+ * file type. Root (uid < 10000) and feature/sub-toggle OFF always get
+ * the untouched original result.
+ *
+ * Mechanism: resolve the target path first (user_path_at on dirfd +
+ * pathname, honouring AT_SYMLINK_NOFOLLOW; AT_EMPTY_PATH resolves the
+ * dirfd itself), run the original syscall, then rewrite the struct in
+ * the user buffer. Any resolution or copy failure fails open with the
+ * original result. No kernel text is patched, so the Samsung RKP/PXN
+ * hazards do not apply; the only cost is the dispatcher marking app
+ * processes already paid for by the getdents64 filter.
+ */
+#define SUSFS_KSTAT_FAKE_INO 40961ULL
+#define SUSFS_KSTAT_FAKE_DEV_MAJOR 253U
+#define SUSFS_KSTAT_FAKE_DEV_MINOR 0U
+#define SUSFS_KSTAT_FAKE_SIZE 4096LL
+#define SUSFS_KSTAT_FAKE_BLOCKS 8LL
+#define SUSFS_KSTAT_FAKE_BLKSIZE 4096
+#define SUSFS_KSTAT_FAKE_TIME 1700000000LL /* 2023-11-14 22:13:20 UTC */
+
+static bool susfs_kstat_active(void)
+{
+    bool active;
+
+    if (!ksu_susfs_enabled() || !susfs_kstat_enabled || current_uid().val < 10000)
+        return false;
+    spin_lock(&susfs_rules_lock);
+    active = susfs_kstat_count > 0;
+    spin_unlock(&susfs_rules_lock);
+    return active;
+}
+
+static bool susfs_kstat_path_match(const char *path)
+{
+    bool match;
+
+    spin_lock(&susfs_rules_lock);
+    match = susfs_path_matches(path, &susfs_kstat_rules);
+    spin_unlock(&susfs_rules_lock);
+    return match;
+}
+
+/* Canonical absolute path of dirfd+pathname, or NULL (fail open).
+ * Caller kfrees. Handles AT_EMPTY_PATH with an empty/NULL pathname. */
+static char *susfs_resolve_stat_path(int dirfd, const char __user *pathname, int flags)
+{
+    struct path path;
+    char *buf, *resolved;
+    unsigned int lookup = (flags & AT_SYMLINK_NOFOLLOW) ? 0 : LOOKUP_FOLLOW;
+    int ret;
+
+    buf = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!buf)
+        return NULL;
+
+    if (flags & AT_EMPTY_PATH) {
+        char first = 0;
+
+        if (!pathname || copy_from_user(&first, pathname, 1) || first == '\0') {
+            struct file *file = fget(dirfd);
+
+            if (!file) {
+                kfree(buf);
+                return NULL;
+            }
+            resolved = d_path(&file->f_path, buf, PATH_MAX);
+            fput(file);
+            if (IS_ERR(resolved)) {
+                kfree(buf);
+                return NULL;
+            }
+            memmove(buf, resolved, strlen(resolved) + 1);
+            return buf;
+        }
+    }
+
+    if (!pathname) {
+        kfree(buf);
+        return NULL;
+    }
+    ret = user_path_at(dirfd, pathname, lookup, &path);
+    if (ret) {
+        kfree(buf);
+        return NULL;
+    }
+    resolved = d_path(&path, buf, PATH_MAX);
+    path_put(&path);
+    if (IS_ERR(resolved)) {
+        kfree(buf);
+        return NULL;
+    }
+    memmove(buf, resolved, strlen(resolved) + 1);
+    /* Strip the " (deleted)" suffix d_path appends, as in getdents64. */
+    {
+        size_t len = strlen(buf);
+
+        if (len > 10 && !strcmp(buf + len - 10, " (deleted)"))
+            buf[len - 10] = '\0';
+    }
+    return buf;
+}
+
+static void susfs_fake_stat(struct stat *st)
+{
+    st->st_dev = new_encode_dev(MKDEV(SUSFS_KSTAT_FAKE_DEV_MAJOR, SUSFS_KSTAT_FAKE_DEV_MINOR));
+    st->st_ino = SUSFS_KSTAT_FAKE_INO;
+    st->st_nlink = S_ISDIR(st->st_mode) ? 2 : 1;
+    st->st_rdev = 0;
+    st->st_size = SUSFS_KSTAT_FAKE_SIZE;
+    st->st_blksize = SUSFS_KSTAT_FAKE_BLKSIZE;
+    st->st_blocks = SUSFS_KSTAT_FAKE_BLOCKS;
+    st->st_atime = SUSFS_KSTAT_FAKE_TIME;
+    st->st_atime_nsec = 0;
+    st->st_mtime = SUSFS_KSTAT_FAKE_TIME;
+    st->st_mtime_nsec = 0;
+    st->st_ctime = SUSFS_KSTAT_FAKE_TIME;
+    st->st_ctime_nsec = 0;
+}
+
+static void susfs_fake_statx(struct statx *stx)
+{
+    stx->stx_blksize = SUSFS_KSTAT_FAKE_BLKSIZE;
+    stx->stx_nlink = S_ISDIR(stx->stx_mode) ? 2 : 1;
+    stx->stx_ino = SUSFS_KSTAT_FAKE_INO;
+    stx->stx_size = SUSFS_KSTAT_FAKE_SIZE;
+    stx->stx_blocks = SUSFS_KSTAT_FAKE_BLOCKS;
+    stx->stx_atime.tv_sec = SUSFS_KSTAT_FAKE_TIME;
+    stx->stx_atime.tv_nsec = 0;
+    stx->stx_btime.tv_sec = SUSFS_KSTAT_FAKE_TIME;
+    stx->stx_btime.tv_nsec = 0;
+    stx->stx_ctime.tv_sec = SUSFS_KSTAT_FAKE_TIME;
+    stx->stx_ctime.tv_nsec = 0;
+    stx->stx_mtime.tv_sec = SUSFS_KSTAT_FAKE_TIME;
+    stx->stx_mtime.tv_nsec = 0;
+    stx->stx_rdev_major = 0;
+    stx->stx_rdev_minor = 0;
+    stx->stx_dev_major = SUSFS_KSTAT_FAKE_DEV_MAJOR;
+    stx->stx_dev_minor = SUSFS_KSTAT_FAKE_DEV_MINOR;
+}
+
+/* Rewrite a struct stat user buffer in place; fail open on copy errors
+ * (best-effort restore of the pristine copy, original ret kept). */
+static void susfs_rewrite_stat_buf(void __user *buf)
+{
+    struct stat st, orig;
+
+    if (!buf || copy_from_user(&st, buf, sizeof(st)))
+        return;
+    orig = st;
+    susfs_fake_stat(&st);
+    if (copy_to_user(buf, &st, sizeof(st))) {
+        if (copy_to_user(buf, &orig, sizeof(orig))) {
+            /* Best effort restore; original result stands. */
+        }
+    }
+}
+
+static void susfs_rewrite_statx_buf(void __user *buf)
+{
+    struct statx stx, orig;
+
+    if (!buf || copy_from_user(&stx, buf, sizeof(stx)))
+        return;
+    orig = stx;
+    susfs_fake_statx(&stx);
+    if (copy_to_user(buf, &stx, sizeof(stx))) {
+        if (copy_to_user(buf, &orig, sizeof(orig))) {
+            /* Best effort restore; original result stands. */
+        }
+    }
+}
+
+/*
+ * newfstatat(dirfd, pathname, statbuf, flags): chained after sucompat in
+ * syscall_event_bridge.c, which has already run the original (or the
+ * sucompat-redirected) syscall. @match was decided before the syscall by
+ * ksu_susfs_kstat_prepare_newfstatat() so a path swapped mid-call cannot
+ * change the verdict; here we only rewrite on success.
+ */
+bool ksu_susfs_kstat_prepare_newfstatat(const struct pt_regs *regs)
+{
+    char *path;
+    bool match;
+
+    if (!susfs_kstat_active())
+        return false;
+    path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs),
+                                   (const char __user *)PT_REGS_PARM2(regs), (int)PT_REGS_PARM4(regs));
+    if (!path)
+        return false;
+    match = susfs_kstat_path_match(path);
+    kfree(path);
+    return match;
+}
+
+void ksu_susfs_kstat_finish_newfstatat(const struct pt_regs *regs, long ret, bool match)
+{
+    if (match && ret == 0)
+        susfs_rewrite_stat_buf((void __user *)PT_REGS_PARM3(regs));
+}
+
+/* statx(dirfd, pathname, flags, mask, statxbuf) */
+long __nocfi ksu_susfs_handle_statx(int orig_nr, const struct pt_regs *regs)
+{
+    char *path = NULL;
+    bool match = false;
+    long ret;
+
+    if (susfs_kstat_active()) {
+        path = susfs_resolve_stat_path((int)PT_REGS_SYSCALL_PARM1(regs),
+                                       (const char __user *)PT_REGS_PARM2(regs),
+                                       (int)PT_REGS_PARM3(regs));
+        if (path) {
+            match = susfs_kstat_path_match(path);
+            kfree(path);
+        }
+    }
+    ret = ksu_syscall_table[orig_nr](regs);
+    if (match && ret == 0)
+        susfs_rewrite_statx_buf((void __user *)PT_REGS_PARM5(regs));
+    return ret;
+}
+
+/* fstat(fd, statbuf): target is the open file itself. */
+long __nocfi ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs)
+{
+    bool match = false;
+    long ret;
+
+    if (susfs_kstat_active()) {
+        struct file *file = fget((int)PT_REGS_SYSCALL_PARM1(regs));
+
+        if (file) {
+            char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+
+            if (buf) {
+                char *path = d_path(&file->f_path, buf, PATH_MAX);
+
+                if (!IS_ERR(path)) {
+                    size_t len = strlen(path);
+
+                    if (len > 10 && !strcmp(path + len - 10, " (deleted)"))
+                        path[len - 10] = '\0';
+                    match = susfs_kstat_path_match(path);
+                }
+                kfree(buf);
+            }
+            fput(file);
+        }
+    }
+    ret = ksu_syscall_table[orig_nr](regs);
+    if (match && ret == 0)
+        susfs_rewrite_stat_buf((void __user *)PT_REGS_PARM2(regs));
+    return ret;
+}
+
 static int susfs_add_rule(struct list_head *rules, unsigned int *count, const char *path)
 {
     struct susfs_rule *rule;
@@ -366,7 +643,7 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
 {
     char buf[SUSFS_MAX_PATH];
     size_t len = min(count, sizeof(buf) - 1);
-    bool is_mount = file_inode(file)->i_private != NULL;
+    unsigned long kind = (unsigned long)file_inode(file)->i_private;
     int ret;
 
     if (!capable(CAP_SYS_ADMIN))
@@ -381,20 +658,31 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
         susfs_hide_mounts = buf[12] == '1';
         return count;
     }
+    if (!strcmp(buf, "kstat=1") || !strcmp(buf, "kstat=0")) {
+        susfs_kstat_enabled = buf[6] == '1';
+        pr_info("susfs: sus_kstat sub-toggle %d\n", susfs_kstat_enabled);
+        return count;
+    }
 
-    ret = is_mount ? susfs_add_rule(&susfs_mount_rules, &susfs_mount_count, buf) :
-                     susfs_add_rule(&susfs_path_rules, &susfs_path_count, buf);
+    if (kind == 1)
+        ret = susfs_add_rule(&susfs_mount_rules, &susfs_mount_count, buf);
+    else if (kind == 2)
+        ret = susfs_add_rule(&susfs_kstat_rules, &susfs_kstat_count, buf);
+    else
+        ret = susfs_add_rule(&susfs_path_rules, &susfs_path_count, buf);
     return ret ? ret : (ssize_t)count;
 }
 
 static int susfs_proc_show(struct seq_file *m, void *v)
 {
     struct susfs_rule *rule;
-    bool is_mount = m->private != NULL;
+    unsigned long kind = (unsigned long)m->private;
+    struct list_head *rules = kind == 1 ? &susfs_mount_rules : kind == 2 ? &susfs_kstat_rules : &susfs_path_rules;
 
-    seq_printf(m, "susfs v2.4.0-batchb enabled=%d hide_mounts=%d\n", ksu_susfs_enabled(), susfs_hide_mounts);
+    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d\n", ksu_susfs_enabled(),
+               susfs_hide_mounts, susfs_kstat_enabled);
     spin_lock(&susfs_rules_lock);
-    list_for_each_entry (rule, is_mount ? &susfs_mount_rules : &susfs_path_rules, list)
+    list_for_each_entry (rule, rules, list)
         seq_printf(m, "%s\n", rule->path);
     spin_unlock(&susfs_rules_lock);
     return 0;
@@ -474,7 +762,8 @@ void __init ksu_susfs_init(void)
 
     proc_create_data("susfs_path", 0600, NULL, &susfs_proc_ops, NULL);
     proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops, (void *)1);
-    pr_info("susfs: Batch B ready (sus_path/sus_mount + listing filter), default OFF\n");
+    proc_create_data("susfs_kstat", 0600, NULL, &susfs_proc_ops, (void *)2);
+    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing filter + sus_kstat), default OFF\n");
 }
 
 void __exit ksu_susfs_exit(void)
@@ -483,6 +772,7 @@ void __exit ksu_susfs_exit(void)
 
     remove_proc_entry("susfs_path", NULL);
     remove_proc_entry("susfs_mount", NULL);
+    remove_proc_entry("susfs_kstat", NULL);
     if (susfs_hook_installed)
         ksu_lsm_unhook(&susfs_inode_permission_hook);
     spin_lock(&susfs_rules_lock);
@@ -491,6 +781,10 @@ void __exit ksu_susfs_exit(void)
         kfree(rule);
     }
     list_for_each_entry_safe (rule, tmp, &susfs_mount_rules, list) {
+        list_del(&rule->list);
+        kfree(rule);
+    }
+    list_for_each_entry_safe (rule, tmp, &susfs_kstat_rules, list) {
         list_del(&rule->list);
         kfree(rule);
     }

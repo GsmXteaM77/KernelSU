@@ -12,6 +12,7 @@
 #include "klog.h" // IWYU pragma: keep
 #include "hook/tp_marker.h"
 #include "feature/sucompat.h"
+#include "feature/susfs.h"
 #include "hook/setuid_hook.h"
 #include "policy/app_profile.h"
 #include "runtime/ksud.h"
@@ -50,10 +51,18 @@ static int ksu_handle_init_mark_tracker(const char __user **filename_user)
 
 long __nocfi ksu_hook_newfstatat(int orig_nr, const struct pt_regs *regs)
 {
-    if (!ksu_su_compat_enabled)
-        return ksu_syscall_table[orig_nr](regs);
+    /* sus_kstat match is decided before the syscall runs; the result
+     * buffer is rewritten afterwards only on success. */
+    bool kstat_match = ksu_susfs_kstat_prepare_newfstatat(regs);
+    long ret;
 
-    return ksu_handle_stat_sucompat(orig_nr, (struct pt_regs *)regs);
+    if (!ksu_su_compat_enabled)
+        ret = ksu_syscall_table[orig_nr](regs);
+    else
+        ret = ksu_handle_stat_sucompat(orig_nr, (struct pt_regs *)regs);
+
+    ksu_susfs_kstat_finish_newfstatat(regs, ret, kstat_match);
+    return ret;
 }
 
 long __nocfi ksu_hook_faccessat(int orig_nr, const struct pt_regs *regs)
