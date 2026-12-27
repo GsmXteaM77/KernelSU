@@ -43,6 +43,13 @@ long ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs);
 long ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs);
 long ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs);
 
+// spoof uname/cmdline (Batch C): uname() results rewritten in the user
+// buffer and app reads of /proc/cmdline redirected to a root-chosen
+// spoof file (via the openat/openat2 handlers above). Sub-toggle
+// spoof=1 via /proc/susfs_spoof (default OFF, requires the main SusFS
+// toggle ON), app uids only; /proc/self/cmdline is untouched.
+long ksu_susfs_handle_uname(int orig_nr, const struct pt_regs *regs);
+
 void ksu_susfs_init(void);
 void ksu_susfs_exit(void);
 

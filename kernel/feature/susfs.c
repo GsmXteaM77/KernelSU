@@ -22,6 +22,12 @@
  *   the caller's own credentials + fd_install; no kernel text patched).
  *   Sub-toggle open_redirect=1 via /proc/susfs_open_redirect, default
  *   OFF, only while the main SusFS toggle is ON; root opens the source.
+ * - Batch C spoof uname/cmdline: uname() results are rewritten in the
+ *   user buffer and opens of /proc/cmdline are redirected (through the
+ *   open_redirect machinery) to a root-chosen spoof file, for app uids
+ *   only. Sub-toggle spoof=1 via /proc/susfs_spoof, default OFF, only
+ *   while the main SusFS toggle is ON; root sees real values.
+ *   /proc/self/cmdline (per-process argv) is deliberately untouched.
  * - Batch C sus_kstat: stat/statx/fstat results for registered paths are
  *   rewritten in the user buffer after the original syscall, from the
  *   same dispatcher (newfstatat is chained after sucompat in
@@ -43,6 +49,7 @@
 #include <linux/fs.h>
 #include <linux/fcntl.h>
 #include <linux/fs_struct.h>
+#include <linux/kernel.h>
 #include <linux/kdev_t.h>
 #include <linux/limits.h>
 #include <linux/list.h>
@@ -78,6 +85,7 @@ static bool susfs_hook_installed;
 static bool susfs_hide_mounts;
 static bool susfs_kstat_enabled;
 static bool susfs_open_redirect_enabled;
+static bool susfs_spoof_enabled;
 
 struct susfs_rule {
     struct list_head list;
@@ -95,6 +103,19 @@ struct susfs_redirect_rule {
 };
 
 static LIST_HEAD(susfs_redirect_rules);
+
+/* spoof uname/cmdline state (Batch C). Empty uname field = keep the
+ * real value; defaults are neutral and invent no device identity.
+ * cmdline target empty = /proc/cmdline is not redirected. Guarded by
+ * susfs_rules_lock. */
+#define SUSFS_UTS_FIELD 65 /* __NEW_UTS_LEN + 1 */
+static char susfs_spoof_sysname[SUSFS_UTS_FIELD] = "Linux";
+static char susfs_spoof_nodename[SUSFS_UTS_FIELD] = "localhost";
+static char susfs_spoof_release[SUSFS_UTS_FIELD] = "6.12.0";
+static char susfs_spoof_version[SUSFS_UTS_FIELD] = "#1 SMP PREEMPT";
+static char susfs_spoof_machine[SUSFS_UTS_FIELD];
+static char susfs_spoof_domainname[SUSFS_UTS_FIELD] = "(none)";
+static char susfs_spoof_cmdline_target[SUSFS_MAX_PATH];
 static DEFINE_SPINLOCK(susfs_rules_lock);
 static unsigned int susfs_path_count;
 static unsigned int susfs_mount_count;
@@ -676,6 +697,88 @@ long __nocfi ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs)
     return ret;
 }
 
+
+/*
+ * spoof uname/cmdline (Batch C, third feature).
+ *
+ * uname: the original syscall runs, then the struct utsname in the
+ * user buffer is rewritten with the configured fields (empty field =
+ * real value kept). Layout is the UAPI one on every arch: six
+ * 65-byte fields (sysname, nodename, release, version, machine,
+ * domainname), 390 bytes total; defined locally so no KMI header
+ * variance can shift it.
+ *
+ * cmdline: scope is the boot cmdline, /proc/cmdline only.
+ * /proc/self/cmdline is the caller's own argv and is deliberately not
+ * spoofed (apps and the runtime depend on it). The mechanism reuses
+ * the open_redirect machinery below: an app open of /proc/cmdline
+ * (textual or canonical path) for reading is redirected to a
+ * root-chosen regular file holding the spoof text, opened with the
+ * caller's credentials. A read-hook alternative was rejected: it
+ * would put every app read() through fd identification and virtual
+ * file-position bookkeeping for no benefit over the proven redirect
+ * path. If no cmdline target is configured, opens are untouched and
+ * there is no per-open overhead. Write opens run the original
+ * syscall (and fail as usual on procfs).
+ *
+ * Sub-toggle spoof=1 via /proc/susfs_spoof, default OFF, only while
+ * the main SusFS toggle is ON, only uid >= 10000; root and OFF get
+ * the real values. Rule writes (root only, one per write):
+ *   spoof=1 | spoof=0
+ *   uname.sysname=<value>   (likewise nodename, release, version,
+ *                            machine, domainname; empty = real)
+ *   cmdline=<absolute path of spoof file>   (empty = no redirect)
+ */
+struct susfs_utsname {
+    char sysname[SUSFS_UTS_FIELD];
+    char nodename[SUSFS_UTS_FIELD];
+    char release[SUSFS_UTS_FIELD];
+    char version[SUSFS_UTS_FIELD];
+    char machine[SUSFS_UTS_FIELD];
+    char domainname[SUSFS_UTS_FIELD];
+};
+
+static bool susfs_spoof_active(void)
+{
+    return ksu_susfs_enabled() && susfs_spoof_enabled && current_uid().val >= 10000;
+}
+
+static void susfs_spoof_field(char *dst, const char *src)
+{
+    if (src[0]) {
+        memset(dst, 0, SUSFS_UTS_FIELD);
+        memcpy(dst, src, strlen(src));
+    }
+}
+
+/* uname(struct utsname *buf) */
+long __nocfi ksu_susfs_handle_uname(int orig_nr, const struct pt_regs *regs)
+{
+    struct susfs_utsname uts, orig;
+    void __user *buf = (void __user *)PT_REGS_SYSCALL_PARM1(regs);
+    long ret = ksu_syscall_table[orig_nr](regs);
+
+    if (ret || !buf || !susfs_spoof_active())
+        return ret;
+    if (copy_from_user(&uts, buf, sizeof(uts)))
+        return ret; /* fail open: original result stands */
+    orig = uts;
+    spin_lock(&susfs_rules_lock);
+    susfs_spoof_field(uts.sysname, susfs_spoof_sysname);
+    susfs_spoof_field(uts.nodename, susfs_spoof_nodename);
+    susfs_spoof_field(uts.release, susfs_spoof_release);
+    susfs_spoof_field(uts.version, susfs_spoof_version);
+    susfs_spoof_field(uts.machine, susfs_spoof_machine);
+    susfs_spoof_field(uts.domainname, susfs_spoof_domainname);
+    spin_unlock(&susfs_rules_lock);
+    if (copy_to_user(buf, &uts, sizeof(uts))) {
+        if (copy_to_user(buf, &orig, sizeof(orig))) {
+            /* Best effort restore; original result stands. */
+        }
+    }
+    return ret;
+}
+
 /*
  * open_redirect (Batch C, second feature).
  *
@@ -855,24 +958,97 @@ static char *susfs_textual_abs_path(int dirfd, const char __user *pathname)
     (O_ACCMODE | O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_APPEND | O_NONBLOCK | O_DSYNC | O_FASYNC | O_DIRECT |       \
      O_LARGEFILE | O_DIRECTORY | O_NOFOLLOW | O_NOATIME | O_CLOEXEC | O_SYNC | O_PATH)
 
+/* Open @target with the caller's credentials and install it as the
+ * syscall result. Errors are honest; never fall back to the source. */
+static bool susfs_open_target(const char *target, int flags, umode_t mode, long *ret)
+{
+    struct file *file;
+    int fd = get_unused_fd_flags(flags & O_CLOEXEC);
+
+    if (fd < 0) {
+        *ret = fd;
+        return true;
+    }
+    file = filp_open(target, flags & ~O_CLOEXEC, mode);
+    if (IS_ERR(file)) {
+        put_unused_fd(fd);
+        *ret = PTR_ERR(file);
+        return true;
+    }
+    fd_install(fd, file);
+    *ret = fd;
+    return true;
+}
+
+/* spoof cmdline: copy the configured target when this open is an app
+ * read of /proc/cmdline. Textual path first, then canonical, so a
+ * symlink to /proc/cmdline is redirected too. */
+static bool susfs_cmdline_spoof_target(const char *source, int flags, char *target)
+{
+    bool match = false;
+
+    if ((flags & O_ACCMODE) != O_RDONLY || !susfs_spoof_active())
+        return false;
+    spin_lock(&susfs_rules_lock);
+    if (susfs_spoof_cmdline_target[0]) {
+        memcpy(target, susfs_spoof_cmdline_target, SUSFS_MAX_PATH);
+        match = true;
+    }
+    spin_unlock(&susfs_rules_lock);
+    if (!match)
+        return false;
+    if (!strcmp(source, "/proc/cmdline"))
+        return true;
+    {
+        struct path path;
+        char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+        bool canon = false;
+
+        if (buf && !kern_path(source, (flags & O_NOFOLLOW) ? 0 : LOOKUP_FOLLOW, &path)) {
+            char *resolved = d_path(&path, buf, PATH_MAX);
+
+            if (!IS_ERR(resolved) && !strcmp(resolved, "/proc/cmdline"))
+                canon = true;
+            path_put(&path);
+        }
+        kfree(buf);
+        return canon;
+    }
+}
+
 /* Returns true when @ret holds the final result (redirected fd or an
  * honest target-open error); false means run the original syscall. */
 static bool susfs_try_open_redirect(int dirfd, const char __user *pathname, int flags, umode_t mode, long *ret)
 {
     char target[SUSFS_MAX_PATH];
     char *source;
-    struct file *file;
-    int fd;
+    bool redirect_active = susfs_open_redirect_active();
+    bool spoof_cmdline = false;
 
-    if (!susfs_open_redirect_active())
-        return false;
     if ((flags & O_ACCMODE) == 3 || (flags & ~SUSFS_OPEN_ALLOWED_FLAGS))
         return false; /* let the kernel report its usual error; this
                        * also excludes O_TMPFILE (needs a directory) */
+    if (!redirect_active) {
+        /* Still need the textual path for the cmdline spoof check,
+         * but only when a spoof target is actually configured. */
+        spin_lock(&susfs_rules_lock);
+        spoof_cmdline = susfs_spoof_enabled && susfs_spoof_cmdline_target[0];
+        spin_unlock(&susfs_rules_lock);
+        if (!spoof_cmdline || !ksu_susfs_enabled() || current_uid().val < 10000)
+            return false;
+    }
 
     source = susfs_textual_abs_path(dirfd, pathname);
     if (!source)
         return false;
+    if (susfs_cmdline_spoof_target(source, flags, target)) {
+        kfree(source);
+        return susfs_open_target(target, flags, mode, ret);
+    }
+    if (!redirect_active) {
+        kfree(source);
+        return false;
+    }
     if (!susfs_redirect_lookup(source, target)) {
         /* No textual match: try the canonical path so a symlink (or a
          * symlinked parent) pointing at the source still redirects. */
@@ -902,20 +1078,7 @@ static bool susfs_try_open_redirect(int dirfd, const char __user *pathname, int 
 
     /* Matched: open the target with the caller's credentials. Errors
      * are returned as-is; never fall back to the source. */
-    fd = get_unused_fd_flags(flags & O_CLOEXEC);
-    if (fd < 0) {
-        *ret = fd;
-        return true;
-    }
-    file = filp_open(target, flags & ~O_CLOEXEC, mode);
-    if (IS_ERR(file)) {
-        put_unused_fd(fd);
-        *ret = PTR_ERR(file);
-        return true;
-    }
-    fd_install(fd, file);
-    *ret = fd;
-    return true;
+    return susfs_open_target(target, flags, mode, ret);
 }
 
 /* openat(dirfd, pathname, flags, mode) */
@@ -943,7 +1106,7 @@ long __nocfi ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs)
     } how;
     long ret;
 
-    if (susfs_open_redirect_active() && PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
+    if (PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
         !copy_from_user(&how, (void __user *)PT_REGS_PARM3(regs), sizeof(how)) && !how.resolve &&
         how.flags <= INT_MAX && how.mode <= 07777 &&
         susfs_try_open_redirect((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
@@ -1046,6 +1209,57 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
         pr_info("susfs: open_redirect sub-toggle %d\n", susfs_open_redirect_enabled);
         return count;
     }
+    if (!strcmp(buf, "spoof=1") || !strcmp(buf, "spoof=0")) {
+        susfs_spoof_enabled = buf[6] == '1';
+        pr_info("susfs: spoof uname/cmdline sub-toggle %d\n", susfs_spoof_enabled);
+        return count;
+    }
+    if (kind == 4) {
+        /* spoof rules: uname.<field>=<value> | cmdline=<abs path>.
+         * Empty value clears back to the real value / no redirect. */
+        static const struct {
+            const char *name;
+            char *dst;
+        } fields[] = {
+            { "uname.sysname=", susfs_spoof_sysname },   { "uname.nodename=", susfs_spoof_nodename },
+            { "uname.release=", susfs_spoof_release },   { "uname.version=", susfs_spoof_version },
+            { "uname.machine=", susfs_spoof_machine },   { "uname.domainname=", susfs_spoof_domainname },
+        };
+        size_t i;
+
+        for (i = 0; i < ARRAY_SIZE(fields); i++) {
+            size_t nlen = strlen(fields[i].name);
+
+            if (!strncmp(buf, fields[i].name, nlen)) {
+                const char *value = buf + nlen;
+                size_t vlen = strlen(value), j;
+
+                if (vlen >= SUSFS_UTS_FIELD)
+                    return -EINVAL;
+                for (j = 0; j < vlen; j++)
+                    if (value[j] < 0x20 || value[j] == 0x7f)
+                        return -EINVAL;
+                spin_lock(&susfs_rules_lock);
+                memset(fields[i].dst, 0, SUSFS_UTS_FIELD);
+                memcpy(fields[i].dst, value, vlen);
+                spin_unlock(&susfs_rules_lock);
+                return count;
+            }
+        }
+        if (!strncmp(buf, "cmdline=", 8)) {
+            const char *value = buf + 8;
+            size_t vlen = strlen(value);
+
+            if (vlen && (value[0] != '/' || vlen >= SUSFS_MAX_PATH))
+                return -EINVAL;
+            spin_lock(&susfs_rules_lock);
+            memset(susfs_spoof_cmdline_target, 0, SUSFS_MAX_PATH);
+            memcpy(susfs_spoof_cmdline_target, value, vlen);
+            spin_unlock(&susfs_rules_lock);
+            return count;
+        }
+        return -EINVAL;
+    }
     if (kind == 3) {
         /* Rule format: "<source> <target>", both absolute paths, no
          * spaces inside a path. */
@@ -1078,10 +1292,17 @@ static int susfs_proc_show(struct seq_file *m, void *v)
     unsigned long kind = (unsigned long)m->private;
     struct list_head *rules = kind == 1 ? &susfs_mount_rules : kind == 2 ? &susfs_kstat_rules : &susfs_path_rules;
 
-    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d\n", ksu_susfs_enabled(),
-               susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled);
+    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d spoof=%d\n",
+               ksu_susfs_enabled(), susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled,
+               susfs_spoof_enabled);
     spin_lock(&susfs_rules_lock);
-    if (kind == 3) {
+    if (kind == 4) {
+        seq_printf(m, "uname.sysname=%s\nuname.nodename=%s\nuname.release=%s\n", susfs_spoof_sysname,
+                   susfs_spoof_nodename, susfs_spoof_release);
+        seq_printf(m, "uname.version=%s\nuname.machine=%s\nuname.domainname=%s\n", susfs_spoof_version,
+                   susfs_spoof_machine, susfs_spoof_domainname);
+        seq_printf(m, "cmdline=%s\n", susfs_spoof_cmdline_target);
+    } else if (kind == 3) {
         struct susfs_redirect_rule *redir;
 
         list_for_each_entry (redir, &susfs_redirect_rules, list)
@@ -1170,7 +1391,8 @@ void __init ksu_susfs_init(void)
     proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops, (void *)1);
     proc_create_data("susfs_kstat", 0600, NULL, &susfs_proc_ops, (void *)2);
     proc_create_data("susfs_open_redirect", 0600, NULL, &susfs_proc_ops, (void *)3);
-    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing + sus_kstat + open_redirect), default OFF\n");
+    proc_create_data("susfs_spoof", 0600, NULL, &susfs_proc_ops, (void *)4);
+    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing + sus_kstat + open_redirect + spoof), default OFF\n");
 }
 
 void __exit ksu_susfs_exit(void)
@@ -1181,6 +1403,7 @@ void __exit ksu_susfs_exit(void)
     remove_proc_entry("susfs_mount", NULL);
     remove_proc_entry("susfs_kstat", NULL);
     remove_proc_entry("susfs_open_redirect", NULL);
+    remove_proc_entry("susfs_spoof", NULL);
     if (susfs_hook_installed)
         ksu_lsm_unhook(&susfs_inode_permission_hook);
     spin_lock(&susfs_rules_lock);

@@ -241,7 +241,7 @@ dan perubahan di sana wajib batch tersendiri.
   tetap lolos. sus_kstat dengan ini terverifikasi di perangkat
   (Final Fix untuk fitur ini).
 
-## Batch C — open_redirect (2026-12-27, terimplementasi, menunggu uji perangkat)
+## Batch C — open_redirect (2026-12-28, terverifikasi di perangkat)
 - Fitur kedua Batch C: aplikasi uid >= 10000 yang membuka path sumber
   terdaftar lewat openat/openat2 menerima fd berkas target pengganti;
   root membuka sumber asli. Sub-toggle sendiri `open_redirect=1` via
@@ -265,7 +265,44 @@ dan perubahan di sana wajib batch tersendiri.
   apa adanya (tidak fail-open ke sumber, agar berkas sumber tidak
   bocor); kegagalan alokasi internal sebelum cocok fail-open.
 - Aplikasi 32-bit tidak terjangkau dispatcher (sama seperti fitur
-  sebelumnya). Gerbang berikutnya: CI hijau + uji SM-X115 paket test4
-  (baseline isi asli, sesudah aturan aplikasi membaca isi target, root
-  isi asli, sub-toggle OFF isi asli lagi, cek Batch B + sus_kstat tetap
-  lolos).
+  sebelumnya).
+- Gerbang uji perangkat open_redirect lolos 2026-12-28 di SM-X115
+  (DirtyFrag late-load, Manager PR 32863), commit branch `susfs`
+  0e2e7d9b, CI Build Manager run 52139953918 hijau: paket test4
+  PASS=21 FAIL=0 SKIP=0 — baseline isi asli, aplikasi membaca isi
+  target pengganti lewat path absolut dan relatif, root tetap isi
+  asli, sub-toggle OFF mengembalikan isi asli, dan semua cek Batch B
+  + sus_kstat tetap lolos. open_redirect dengan ini terverifikasi di
+  perangkat (Final Fix untuk fitur ini).
+
+## Batch C — spoof uname/cmdline (2026-12-28, terimplementasi, menunggu uji perangkat)
+- Fitur ketiga Batch C. Sub-toggle sendiri `spoof=1` via
+  `/proc/susfs_spoof` (default OFF, hanya aktif bila toggle utama
+  SusFS ON, hanya uid >= 10000; root dan OFF menerima nilai asli).
+  Aturan ditulis root ke node yang sama, satu per write:
+  `uname.sysname=`, `uname.nodename=`, `uname.release=`,
+  `uname.version=`, `uname.machine=`, `uname.domainname=` (nilai
+  kosong = field asli dipertahankan) dan `cmdline=<path absolut
+  berkas spoof>` (kosong = tidak ada redirect). Default netral tanpa
+  mengarang identitas perangkat: sysname Linux, nodename localhost,
+  release 6.12.0, version "#1 SMP PREEMPT", domainname (none),
+  machine kosong (asli), cmdline kosong (tidak dialihkan).
+- uname: syscall asli dijalankan lewat dispatcher, lalu struct
+  utsname UAPI (6 field x 65 byte) di user buffer ditulis ulang;
+  kegagalan copy fail-open hasil asli. Tanpa patch teks kernel.
+- cmdline: cakupan persis boot cmdline `/proc/cmdline` saja;
+  `/proc/self/cmdline` (argv proses sendiri) sengaja tidak disentuh
+  karena aplikasi/runtime bergantung padanya. Mekanisme memakai jalur
+  open_redirect yang sudah terverifikasi: open baca `/proc/cmdline`
+  oleh aplikasi (path tekstual maupun kanonis/symlink) dialihkan ke
+  berkas spoof reguler pilihan root, dibuka dengan kredensial
+  pemanggil. Alternatif hook read ditolak: memaksa setiap read()
+  aplikasi melewati identifikasi fd + pembukuan posisi berkas virtual
+  tanpa keuntungan dibanding redirect yang sudah terbukti. Open tulis
+  menjalankan syscall asli. Tanpa target cmdline terkonfigurasi tidak
+  ada overhead per-open.
+- Aplikasi 32-bit tidak terjangkau dispatcher (sama seperti fitur
+  sebelumnya). Gerbang berikutnya: CI hijau + uji SM-X115 paket test5
+  (baseline uname/cmdline asli, sesudah spoof aplikasi menerima nilai
+  spoof, root asli, sub-toggle OFF asli lagi, cek Batch B + sus_kstat
+  + open_redirect tetap lolos).

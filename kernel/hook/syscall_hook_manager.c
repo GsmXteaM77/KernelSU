@@ -251,6 +251,9 @@ void __init ksu_syscall_hook_manager_init(void)
 #ifdef __NR_openat2
     ksu_register_syscall_hook(__NR_openat2, ksu_susfs_handle_openat2);
 #endif
+#ifdef __NR_uname
+    ksu_register_syscall_hook(__NR_uname, ksu_susfs_handle_uname);
+#endif
 
 #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
     ksu_register_sys_enter();
@@ -286,6 +289,9 @@ void __exit ksu_syscall_hook_manager_exit(void)
     ksu_unregister_syscall_hook(__NR_openat);
 #ifdef __NR_openat2
     ksu_unregister_syscall_hook(__NR_openat2);
+#endif
+#ifdef __NR_uname
+    ksu_unregister_syscall_hook(__NR_uname);
 #endif
 
     ksu_syscall_hook_exit();
