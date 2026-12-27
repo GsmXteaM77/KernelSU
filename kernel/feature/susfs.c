@@ -423,8 +423,8 @@ static bool susfs_entry_identity_hidden(struct dentry *parent_dentry, const char
     list_for_each_entry (rule, &susfs_path_rules, list) {
         const char *base = strrchr(rule->path, '/');
 
-        if ((rule->has_id && rule->ino == d_ino) || (base && strlen(base + 1) == name_len &&
-                                                     !memcmp(base + 1, name, name_len)))
+        if ((rule->has_id && rule->ino == d_ino) ||
+            (base && strlen(base + 1) == name_len && !memcmp(base + 1, name, name_len)))
             trigger = true;
     }
     if (susfs_hide_mounts) {
@@ -1501,8 +1501,8 @@ static bool susfs_mounts_line_hidden(const char *line, size_t len, bool mountinf
 /* Compact @buf in place, dropping hidden mount lines. Returns the new
  * length. Lines without a trailing newline at EOF are kept/dropped by
  * the same rule. */
-static size_t susfs_filter_mounts_buf(char *buf, size_t len, bool mountinfo,
-                                      const struct susfs_mount_rule_copy *rules, unsigned int nrules)
+static size_t susfs_filter_mounts_buf(char *buf, size_t len, bool mountinfo, const struct susfs_mount_rule_copy *rules,
+                                      unsigned int nrules)
 {
     size_t off = 0, out = 0;
 
@@ -1541,9 +1541,9 @@ static int susfs_proc_mounts_kind(const char *path)
     else if (!strncmp(p, "thread-self/", 12))
         p += 12;
     else {
-        if (!isdigit(*p))
+        if (*p < '0' || *p > '9')
             return 0;
-        while (isdigit(*p))
+        while (*p >= '0' && *p <= '9')
             p++;
         if (*p != '/')
             return 0;
@@ -1654,12 +1654,17 @@ static bool susfs_try_proc_mounts_filter(int dirfd, const char __user *pathname,
                 goto out_free;
             }
             cap = min(cap * 2, (size_t)SUSFS_PROC_MOUNTS_CAP);
-            bigger = kvrealloc(snap->buf, cap, GFP_KERNEL);
+            /* kvrealloc() lost its oldsize argument in 6.12 and is not
+             * exported by every 5.10 GKI; grow by hand instead. Here
+             * len == old cap, so copying len bytes is exact. */
+            bigger = kvmalloc(cap, GFP_KERNEL);
             if (!bigger) {
                 filp_close(orig, NULL);
                 *ret = -ENOMEM;
                 goto out_free;
             }
+            memcpy(bigger, snap->buf, len);
+            kvfree(snap->buf);
             snap->buf = bigger;
         }
         n = kernel_read(orig, snap->buf + len, cap - len, &pos);
