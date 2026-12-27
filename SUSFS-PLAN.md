@@ -306,3 +306,26 @@ dan perubahan di sana wajib batch tersendiri.
   (baseline uname/cmdline asli, sesudah spoof aplikasi menerima nilai
   spoof, root asli, sub-toggle OFF asli lagi, cek Batch B + sus_kstat
   + open_redirect tetap lolos).
+
+## Verifikasi sisa Batch B — hybrid_mount, dentry alias, dmesg (2026-12-28, menunggu uji perangkat)
+- Spoof uname/cmdline DITUNDA atas keputusan pengguna; tidak diuji dan
+  tidak diumumkan. Paket verifikasi ini sengaja memakai build test4
+  (commit 0e2e7d9b, Manager PR 32863) yang tidak memuat spoof, agar
+  bersih dari fitur tertunda.
+- hybrid_mount tidak ada di repo ini: itu metamodule eksternal
+  (ksud hanya mengelola metamodule generik, symlink
+  /data/adb/metamodule). Kode SusFS tidak menyaring /proc/mounts atau
+  /proc/self/mountinfo, jadi mount terdaftar berpotensi bocor ke
+  aplikasi lewat proc walaupun listing parent bersih — ini yang
+  dibuktikan skrip verifikasi di perangkat.
+- Dentry alias: inode_permission memakai d_find_any_alias +
+  dentry_path_raw (mount-relative, suffix match), getdents64 memakai
+  path tekstual parent+nama. Alias bind-mount parent, hardlink, dan
+  akses langsung isi mountpoint berpotensi melewati pencocokan
+  tekstual — skrip verifikasi menguji symlink, hardlink, bind parent,
+  bind file, dan isi mountpoint dari uid aplikasi vs root.
+- Dmesg: skrip mengumpulkan ringkasan terbatas sebagai root
+  (hitungan susfs/avc denied/policyload/rkp/defex/panic + baris
+  relevan terbatas), PASS/FAIL/SKIP jujur.
+- Status: menunggu laporan uji perangkat; belum ditandai lolos.
+  Perbaikan kode hanya dilakukan bila laporan membuktikan celah nyata.
