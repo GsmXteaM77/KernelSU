@@ -75,10 +75,9 @@ static bool susfs_path_matches(const char *path, struct list_head *rules)
     struct susfs_rule *rule;
     size_t len;
 
-    list_for_each_entry(rule, rules, list) {
+    list_for_each_entry (rule, rules, list) {
         len = strlen(rule->path);
-        if (!strncmp(path, rule->path, len) &&
-            (path[len] == '\0' || path[len] == '/'))
+        if (!strncmp(path, rule->path, len) && (path[len] == '\0' || path[len] == '/'))
             return true;
     }
     return false;
@@ -103,8 +102,7 @@ static int __nocfi my_inode_permission(struct inode *inode, int mask)
                 if (!IS_ERR(path)) {
                     spin_lock(&susfs_rules_lock);
                     hide = susfs_path_matches(path, &susfs_path_rules) ||
-                           (susfs_hide_mounts &&
-                            susfs_path_matches(path, &susfs_mount_rules));
+                           (susfs_hide_mounts && susfs_path_matches(path, &susfs_mount_rules));
                     spin_unlock(&susfs_rules_lock);
                 }
                 dput(dentry);
@@ -121,11 +119,9 @@ static int __nocfi my_inode_permission(struct inode *inode, int mask)
 }
 
 static struct ksu_lsm_hook susfs_inode_permission_hook =
-    KSU_LSM_HOOK_INIT(inode_permission, "selinux_inode_permission",
-                      my_inode_permission, 0);
+    KSU_LSM_HOOK_INIT(inode_permission, "selinux_inode_permission", my_inode_permission, 0);
 
-static int susfs_add_rule(struct list_head *rules, unsigned int *count,
-                          const char *path)
+static int susfs_add_rule(struct list_head *rules, unsigned int *count, const char *path)
 {
     struct susfs_rule *rule;
     size_t len = strlen(path);
@@ -138,7 +134,7 @@ static int susfs_add_rule(struct list_head *rules, unsigned int *count,
         spin_unlock(&susfs_rules_lock);
         return -ENOSPC;
     }
-    list_for_each_entry(rule, rules, list) {
+    list_for_each_entry (rule, rules, list) {
         if (!strcmp(rule->path, path)) {
             spin_unlock(&susfs_rules_lock);
             return 0;
@@ -156,8 +152,7 @@ static int susfs_add_rule(struct list_head *rules, unsigned int *count,
     return 0;
 }
 
-static ssize_t susfs_proc_write(struct file *file, const char __user *buffer,
-                                size_t count, loff_t *ppos)
+static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, size_t count, loff_t *ppos)
 {
     char buf[SUSFS_MAX_PATH];
     size_t len = min(count, sizeof(buf) - 1);
@@ -177,8 +172,8 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer,
         return count;
     }
 
-    ret = is_mount ? susfs_add_rule(&susfs_mount_rules, &susfs_mount_count, buf)
-                   : susfs_add_rule(&susfs_path_rules, &susfs_path_count, buf);
+    ret = is_mount ? susfs_add_rule(&susfs_mount_rules, &susfs_mount_count, buf) :
+                     susfs_add_rule(&susfs_path_rules, &susfs_path_count, buf);
     return ret ? ret : (ssize_t)count;
 }
 
@@ -187,12 +182,9 @@ static int susfs_proc_show(struct seq_file *m, void *v)
     struct susfs_rule *rule;
     bool is_mount = m->private != NULL;
 
-    seq_printf(m, "susfs v2.4.0-batchb enabled=%d hide_mounts=%d\n",
-               ksu_susfs_enabled(), susfs_hide_mounts);
+    seq_printf(m, "susfs v2.4.0-batchb enabled=%d hide_mounts=%d\n", ksu_susfs_enabled(), susfs_hide_mounts);
     spin_lock(&susfs_rules_lock);
-    list_for_each_entry(rule,
-                        is_mount ? &susfs_mount_rules : &susfs_path_rules,
-                        list)
+    list_for_each_entry (rule, is_mount ? &susfs_mount_rules : &susfs_path_rules, list)
         seq_printf(m, "%s\n", rule->path);
     spin_unlock(&susfs_rules_lock);
     return 0;
@@ -251,15 +243,12 @@ void __init ksu_susfs_init(void)
 
     ret = ksu_lsm_hook(&susfs_inode_permission_hook);
     if (ret) {
-        pr_err("susfs: inode_permission hook err %d, feature unavailable\n",
-               ret);
+        pr_err("susfs: inode_permission hook err %d, feature unavailable\n", ret);
         return;
     }
-    callthru_inode_permission =
-        static_branch_unlikely(&ksu_rkp_key) ?
-            (inode_permission_fn)ksu_rkp_get_stub(
-                susfs_inode_permission_hook.original) :
-            (inode_permission_fn)susfs_inode_permission_hook.original;
+    callthru_inode_permission = static_branch_unlikely(&ksu_rkp_key) ?
+                                    (inode_permission_fn)ksu_rkp_get_stub(susfs_inode_permission_hook.original) :
+                                    (inode_permission_fn)susfs_inode_permission_hook.original;
     if (!callthru_inode_permission) {
         pr_err("susfs: no RKP call-through, unhooking\n");
         ksu_lsm_unhook(&susfs_inode_permission_hook);
@@ -268,8 +257,7 @@ void __init ksu_susfs_init(void)
     susfs_hook_installed = true;
 
     proc_create_data("susfs_path", 0600, NULL, &susfs_proc_ops, NULL);
-    proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops,
-                     (void *)1);
+    proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops, (void *)1);
     pr_info("susfs: Batch B ready, default OFF\n");
 }
 
@@ -282,11 +270,11 @@ void __exit ksu_susfs_exit(void)
     if (susfs_hook_installed)
         ksu_lsm_unhook(&susfs_inode_permission_hook);
     spin_lock(&susfs_rules_lock);
-    list_for_each_entry_safe(rule, tmp, &susfs_path_rules, list) {
+    list_for_each_entry_safe (rule, tmp, &susfs_path_rules, list) {
         list_del(&rule->list);
         kfree(rule);
     }
-    list_for_each_entry_safe(rule, tmp, &susfs_mount_rules, list) {
+    list_for_each_entry_safe (rule, tmp, &susfs_mount_rules, list) {
         list_del(&rule->list);
         kfree(rule);
     }
