@@ -1080,7 +1080,15 @@ fn resolve_module_banner_path(module_prop_map: &mut HashMap<String, String>, mod
     let Ok(module_dir) = module_path.canonicalize() else {
         return;
     };
-    for file_name in ["banner.webp", "banner.png", "banner.jpg", "banner.jpeg"] {
+    // Priority: bitmap banners first so existing modules keep their
+    // current banner; banner.svg is used only when no bitmap exists.
+    for file_name in [
+        "banner.webp",
+        "banner.png",
+        "banner.jpg",
+        "banner.jpeg",
+        "banner.svg",
+    ] {
         let candidate = module_path.join(file_name);
         let Ok(canonical) = candidate.canonicalize() else {
             continue;
@@ -1091,7 +1099,14 @@ fn resolve_module_banner_path(module_prop_map: &mut HashMap<String, String>, mod
         let Ok(metadata) = canonical.metadata() else {
             continue;
         };
-        if metadata.len() == 0 || metadata.len() > 8 * 1024 * 1024 {
+        // SVG is XML that the Manager must parse and rasterize, so it
+        // gets a tighter cap than ready-to-decode bitmap banners.
+        let max_len = if file_name == "banner.svg" {
+            2 * 1024 * 1024
+        } else {
+            8 * 1024 * 1024
+        };
+        if metadata.len() == 0 || metadata.len() > max_len {
             continue;
         }
         if let Some(path) = canonical.to_str() {

@@ -58,6 +58,8 @@ import com.topjohnwu.superuser.io.SuFileInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.weishu.kernelsu.data.model.Module
+import me.weishu.kernelsu.ui.component.svg.SvgInput
+import me.weishu.kernelsu.ui.component.svg.renderSvg
 import me.weishu.kernelsu.ui.util.getRootShell
 import kotlin.math.abs
 
@@ -282,10 +284,49 @@ private object ModuleBannerImageCache {
     }
 }
 
-private fun String.isSafeModuleBannerPath(): Boolean {
+// Priority order shared with ksud: existing bitmap banners keep winning,
+// SVG is only used when no bitmap banner is present.
+internal val MODULE_BANNER_FILE_NAMES =
+    listOf("banner.webp", "banner.png", "banner.jpg", "banner.jpeg", "banner.svg")
+
+internal const val MODULE_BANNER_BITMAP_MAX_BYTES = 8L * 1024L * 1024L
+internal const val MODULE_BANNER_SVG_MAX_BYTES = 2L * 1024L * 1024L
+
+internal fun moduleBannerMaxBytes(fileName: String): Long =
+    if (fileName == "banner.svg") MODULE_BANNER_SVG_MAX_BYTES else MODULE_BANNER_BITMAP_MAX_BYTES
+
+internal fun String.isSafeModuleBannerPath(): Boolean {
     if (!startsWith("/data/adb/modules/")) return false
     val fileName = substringAfterLast('/')
-    return fileName in setOf("banner.webp", "banner.png", "banner.jpg", "banner.jpeg")
+    return fileName in MODULE_BANNER_FILE_NAMES
+}
+
+private fun readModuleBannerSvg(file: SuFile): ImageBitmap? {
+    // Read with a hard cap so a file that grows after the length check
+    // cannot exhaust memory. The strict Readme SVG profile rejects
+    // scripts, styles, embedded images and external references, and the
+    // renderer enforces its own element/work/pixel budgets; anything
+    // invalid returns null and the generated banner stays as fallback.
+    val bytes = SuFileInputStream.open(file).use { input ->
+        val buffer = ByteArray(64 * 1024)
+        val out = java.io.ByteArrayOutputStream()
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (out.size() + read > MODULE_BANNER_SVG_MAX_BYTES) return null
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    }
+    if (bytes.isEmpty()) return null
+    val raster = renderSvg(
+        bytes = bytes,
+        maxBytes = MODULE_BANNER_SVG_MAX_BYTES.toInt(),
+        maxSide = 8192,
+        rasterSide = 1600,
+        input = SvgInput.Readme,
+    ) ?: return null
+    return raster.bitmap.asImageBitmap()
 }
 
 private suspend fun loadModuleBanner(path: String?): ImageBitmap? {
@@ -294,7 +335,14 @@ private suspend fun loadModuleBanner(path: String?): ImageBitmap? {
     return withContext(Dispatchers.IO) {
         runCatching {
             val file = SuFile(path).apply { shell = getRootShell(true) }
-            if (!file.isFile || file.length() !in 1..(8L * 1024L * 1024L)) return@runCatching null
+            val fileName = path.substringAfterLast('/')
+            if (!file.isFile || file.length() !in 1..moduleBannerMaxBytes(fileName)) {
+                return@runCatching null
+            }
+            if (fileName == "banner.svg") {
+                return@runCatching readModuleBannerSvg(file)
+                    ?.also { ModuleBannerImageCache.put(path, it) }
+            }
 
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             SuFileInputStream.open(file).use { BitmapFactory.decodeStream(it, null, bounds) }

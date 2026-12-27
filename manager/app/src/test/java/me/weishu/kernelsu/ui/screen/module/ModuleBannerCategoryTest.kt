@@ -104,4 +104,18 @@ class ModuleBannerCategoryTest {
         assertTrue(glass.chipBorderAlpha > minimal.chipBorderAlpha)
         assertTrue(glass.outerBorderAlpha > minimal.outerBorderAlpha)
     }
+
+    @Test
+    fun `svg banner is lowest priority with tighter size cap`() {
+        assertEquals(
+            listOf("banner.webp", "banner.png", "banner.jpg", "banner.jpeg", "banner.svg"),
+            MODULE_BANNER_FILE_NAMES,
+        )
+        assertTrue("/data/adb/modules/demo/banner.svg".isSafeModuleBannerPath())
+        assertTrue("/data/adb/modules/demo/banner.webp".isSafeModuleBannerPath())
+        assertFalse("/data/adb/modules/demo/evil.svg".isSafeModuleBannerPath())
+        assertFalse("/sdcard/banner.svg".isSafeModuleBannerPath())
+        assertEquals(2L * 1024L * 1024L, moduleBannerMaxBytes("banner.svg"))
+        assertEquals(8L * 1024L * 1024L, moduleBannerMaxBytes("banner.webp"))
+    }
 }
