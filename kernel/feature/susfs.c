@@ -848,6 +848,9 @@ static char *susfs_textual_abs_path(int dirfd, const char __user *pathname)
     return joined;
 }
 
+#ifndef O_FASYNC
+#define O_FASYNC 00020000 /* asm-generic value; not declared in 5.10 headers */
+#endif
 #define SUSFS_OPEN_ALLOWED_FLAGS                                                                                       \
     (O_ACCMODE | O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_APPEND | O_NONBLOCK | O_DSYNC | O_FASYNC | O_DIRECT |       \
      O_LARGEFILE | O_DIRECTORY | O_NOFOLLOW | O_NOATIME | O_CLOEXEC | O_SYNC | O_PATH)
