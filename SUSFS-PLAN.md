@@ -164,7 +164,7 @@ dan perubahan di sana wajib batch tersendiri.
 - Konflik dengan hybrid_mount (metamodule aktif) pada sus_mount.
 - Ukuran LKM naik; pastikan libksud.so tetap memuat varian android16-6.12.
 
-## Batch B (2026-12-27, lokal, belum push, belum uji perangkat)
+## Batch B (2026-12-27, ter-push dan terverifikasi di perangkat)
 - Gerbang source lolos: upstream gitlab simonpunk/susfs4ksu branch
   gki-android16-6.12 terbaca, SUSFS_VERSION v2.4.0; model LKM
   inforcqb/susfs4ksu-for-lkm terbaca (sus_path.c/sus_mount.c besar,
@@ -183,5 +183,26 @@ dan perubahan di sana wajib batch tersendiri.
   (redirect sys_enter melewatinya). Logika penyaringan teruji di
   userspace (pemadatan, ekor buffer dinolkan, record rusak fail-open);
   chunk yang habis tersaring mengambil chunk berikutnya, bukan EOF palsu.
-- Belum terverifikasi: build CI, uji SM-X115, konflik hybrid_mount,
-  dentry alias path untuk mountpoint.
+- Gerbang uji perangkat Batch B lolos 2026-12-27 di Samsung Galaxy
+  Tab A9 4G SM-X115 (Android 16, kernel 6.12.58-android16-6, root
+  sementara DirtyFrag late-load, Manager PR 32854), commit branch
+  `susfs` 08c99b50, CI Build Manager run 52129290873 hijau:
+  - test2 PASS=11 FAIL=0 SKIP=0: baseline terlihat/terbaca aplikasi;
+    sesudah aturan sus_path + sus_mount, entri hilang dari listing
+    aplikasi (uid 10660), akses langsung ditolak, root tetap
+    melihat/membaca, entri biasa tetap terlihat, cleanup bersih.
+  - test2-softreboot PASS=11 FAIL=0 SKIP=0: fitur dan aturan bertahan
+    sesudah soft-reboot, baseline tetap bersih.
+  - Toggle OFF: path yang sebelumnya disembunyikan aturan terlihat
+    lagi di listing aplikasi dan bisa dibaca; perilaku normal kembali
+    saat fitur mati.
+  Perbaikan directory-listing hiding dengan ini terverifikasi di
+  perangkat (Final Fix untuk perbaikan ini).
+- Belum terverifikasi / sisa pekerjaan menurut plan: konflik
+  hybrid_mount, dentry alias path untuk mountpoint, kriteria bagian 8
+  di luar laporan di atas (SELinux hide policyload bersih, tidak ada
+  panic/denial RKP/DEFEX baru di dmesg), Batch C (sus_kstat,
+  open_redirect, spoof uname/cmdline, avc_spoof — satu per satu,
+  tiap fitur toggle sendiri, termasuk keputusan kontrol aturan
+  /proc vs supercall), dan rilis samsung-v2.13 + changelog yang
+  menunggu keputusan sesudah Batch B.
