@@ -12,6 +12,7 @@ import me.weishu.kernelsu.data.repository.SettingsRepositoryImpl
 import me.weishu.kernelsu.ksuApp
 import me.weishu.kernelsu.ui.UiMode
 import me.weishu.kernelsu.ui.theme.ThemeController
+import me.weishu.kernelsu.ui.theme.ThemeEngineSettings
 
 class MainActivityViewModel(
     savedStateHandle: SavedStateHandle,
@@ -54,6 +55,15 @@ class MainActivityViewModel(
             moduleDescriptionMaxLines = settingRepo.moduleDescriptionMaxLines,
             moduleBannerMode = settingRepo.moduleBannerMode,
             moduleBannerStyle = settingRepo.moduleBannerStyle,
+            themeEngine = ThemeEngineSettings(
+                preset = settingRepo.themeEnginePreset,
+                wallpaperDim = settingRepo.themeWallpaperDim,
+                wallpaperBlur = settingRepo.themeWallpaperBlur,
+                surfaceOpacity = settingRepo.themeSurfaceOpacity,
+                wallpaperVersion = settingRepo.themeWallpaperVersion,
+                fontVersion = settingRepo.themeFontVersion,
+                fontName = settingRepo.themeFontName,
+            ).sanitized(),
             uiMode = UiMode.fromValue(settingRepo.uiMode),
         )
     }
@@ -69,6 +79,13 @@ class MainActivityViewModel(
             "module_description_max_lines",
             "module_banner_mode",
             "module_banner_style",
+            "theme_engine_preset",
+            "theme_wallpaper_dim",
+            "theme_wallpaper_blur",
+            "theme_surface_opacity",
+            "theme_wallpaper_version",
+            "theme_font_version",
+            "theme_font_name",
             "enable_blur",
             "enable_floating_bottom_bar",
             "enable_navigation_badge",

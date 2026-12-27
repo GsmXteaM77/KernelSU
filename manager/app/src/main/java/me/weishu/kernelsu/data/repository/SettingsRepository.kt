@@ -21,6 +21,13 @@ interface SettingsRepository {
     var moduleDescriptionMaxLines: Int
     var moduleBannerMode: Int
     var moduleBannerStyle: Int
+    var themeEnginePreset: Int
+    var themeWallpaperDim: Float
+    var themeWallpaperBlur: Float
+    var themeSurfaceOpacity: Float
+    var themeWallpaperVersion: Int
+    var themeFontVersion: Int
+    var themeFontName: String
     var enableWebDebugging: Boolean
     var moduleSortEnabledFirst: Boolean
     var moduleSortActionFirst: Boolean

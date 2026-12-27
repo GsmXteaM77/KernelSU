@@ -38,12 +38,15 @@ fun MaterialKernelSUTheme(
         }
     }
 
+    val themeEngine = LocalThemeEngine.current
     val animatedColorScheme = colorScheme.animateAsState()
+        .withThemeSurfaceOpacity(themeEngine.surfaceOpacity, themeEngine.wallpaperVersion > 0)
+    val themeFontFamily = rememberThemeFontFamily(themeEngine)
 
     MaterialExpressiveTheme(
         colorScheme = animatedColorScheme,
         motionScheme = MotionScheme.expressive(),
-        typography = Typography,
+        typography = typographyWithThemeFont(themeFontFamily),
         content = {
             MonetColorsProvider.UpdateCss(colorScheme)
             content()

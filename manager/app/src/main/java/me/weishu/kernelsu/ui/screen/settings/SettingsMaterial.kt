@@ -165,6 +165,20 @@ fun SettingPagerMaterial(
                     }
                     add {
                         SegmentedListItem(
+                            onClick = actions.onOpenThemeEngine,
+                            headlineContent = { Text(stringResource(id = R.string.theme_engine_title)) },
+                            supportingContent = { Text(stringResource(id = R.string.theme_engine_summary)) },
+                            leadingContent = { Icon(Icons.Filled.Palette, stringResource(id = R.string.theme_engine_title)) },
+                            trailingContent = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    null
+                                )
+                            }
+                        )
+                    }
+                    add {
+                        SegmentedListItem(
                             onClick = actions.onOpenTheme,
                             headlineContent = { Text(stringResource(id = R.string.settings_theme)) },
                             supportingContent = { Text(stringResource(id = R.string.settings_theme_summary)) },
