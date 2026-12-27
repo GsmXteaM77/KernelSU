@@ -122,6 +122,18 @@ fun SettingPagerMiuix(
                             selectedIndex = if (uiState.uiMode == UiMode.Material.value) 1 else 0,
                             onSelectedIndexChange = actions.onSetUiModeIndex
                         )
+                        GlassDropdownPreference(
+                            backdrop = LocalPageBackdrop.current,
+                            title = stringResource(id = R.string.settings_module_banner),
+                            summary = stringResource(id = R.string.settings_module_banner_summary),
+                            items = listOf(
+                                stringResource(id = R.string.settings_module_banner_large),
+                                stringResource(id = R.string.settings_module_banner_compact),
+                                stringResource(id = R.string.settings_module_banner_off),
+                            ),
+                            selectedIndex = uiState.moduleBannerMode,
+                            onSelectedIndexChange = actions.onSetModuleBannerMode
+                        )
                         ArrowPreference(
                             title = stringResource(id = R.string.settings_theme),
                             summary = stringResource(id = R.string.settings_theme_summary),

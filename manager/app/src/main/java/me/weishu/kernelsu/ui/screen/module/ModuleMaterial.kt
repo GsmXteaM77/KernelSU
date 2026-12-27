@@ -140,6 +140,7 @@ import me.weishu.kernelsu.ui.component.material.SearchAppBar
 import me.weishu.kernelsu.ui.component.material.SnackBarHost
 import me.weishu.kernelsu.ui.component.material.TonalCard
 import me.weishu.kernelsu.ui.component.statustag.StatusTag
+import me.weishu.kernelsu.ui.theme.LocalModuleBannerMode
 import me.weishu.kernelsu.ui.theme.LocalModuleDescriptionMaxLines
 import me.weishu.kernelsu.ui.util.reboot
 import top.yukonga.miuix.kmp.nav.gesture.WindowNavigationEventBridge
@@ -731,6 +732,16 @@ private fun ModuleItem(
         Column(
             modifier = Modifier.padding(16.dp, 14.dp, 16.dp, 10.dp)
         ) {
+            val bannerMode = ModuleBannerMode.fromValue(LocalModuleBannerMode.current)
+            if (bannerMode != ModuleBannerMode.Off) {
+                ModuleBanner(
+                    module = module,
+                    mode = bannerMode,
+                    hasUpdate = updateUrl.isNotEmpty(),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

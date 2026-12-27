@@ -111,6 +111,10 @@ class SettingsRepositoryImpl : SettingsRepository {
         get() = prefs.getInt("module_description_max_lines", 4)
         set(value) = prefs.edit { putInt("module_description_max_lines", value) }
 
+    override var moduleBannerMode: Int
+        get() = prefs.getInt("module_banner_mode", 0).coerceIn(0, 2)
+        set(value) = prefs.edit { putInt("module_banner_mode", value.coerceIn(0, 2)) }
+
     override var enableWebDebugging: Boolean
         get() = prefs.getBoolean("enable_web_debugging", false)
         set(value) = prefs.edit { putBoolean("enable_web_debugging", value) }

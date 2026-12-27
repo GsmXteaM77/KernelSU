@@ -135,6 +135,20 @@ fun SettingPagerMaterial(
                         )
                     }
                     add {
+                        SegmentedDropdownItem(
+                            icon = Icons.Filled.Palette,
+                            title = stringResource(id = R.string.settings_module_banner),
+                            summary = stringResource(id = R.string.settings_module_banner_summary),
+                            items = listOf(
+                                stringResource(id = R.string.settings_module_banner_large),
+                                stringResource(id = R.string.settings_module_banner_compact),
+                                stringResource(id = R.string.settings_module_banner_off),
+                            ),
+                            selectedIndex = uiState.moduleBannerMode,
+                            onItemSelected = actions.onSetModuleBannerMode
+                        )
+                    }
+                    add {
                         SegmentedListItem(
                             onClick = actions.onOpenTheme,
                             headlineContent = { Text(stringResource(id = R.string.settings_theme)) },

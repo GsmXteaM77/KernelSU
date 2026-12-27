@@ -52,6 +52,7 @@ class MainActivityViewModel(
             enableSwipeDismiss = settingRepo.enableSwipeDismiss,
             pagerInterceptionMode = settingRepo.pagerInterceptionMode,
             moduleDescriptionMaxLines = settingRepo.moduleDescriptionMaxLines,
+            moduleBannerMode = settingRepo.moduleBannerMode,
             uiMode = UiMode.fromValue(settingRepo.uiMode),
         )
     }
@@ -65,6 +66,7 @@ class MainActivityViewModel(
             "color_spec",
             "page_scale",
             "module_description_max_lines",
+            "module_banner_mode",
             "enable_blur",
             "enable_floating_bottom_bar",
             "enable_navigation_badge",

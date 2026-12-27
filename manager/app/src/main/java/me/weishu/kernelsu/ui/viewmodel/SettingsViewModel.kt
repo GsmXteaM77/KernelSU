@@ -45,6 +45,7 @@ class SettingsViewModel(
             val enableNavigationBadge = repo.enableNavigationBadge
             val pageScale = repo.pageScale
             val moduleDescriptionMaxLines = repo.moduleDescriptionMaxLines
+            val moduleBannerMode = repo.moduleBannerMode
             val enableWebDebugging = repo.enableWebDebugging
             val colorStyle = repo.colorStyle
             val colorSpec = repo.colorSpec
@@ -110,6 +111,7 @@ class SettingsViewModel(
                     enableNavigationBadge = enableNavigationBadge,
                     pageScale = pageScale,
                     moduleDescriptionMaxLines = moduleDescriptionMaxLines,
+                    moduleBannerMode = moduleBannerMode,
                     enableWebDebugging = enableWebDebugging,
                     colorStyle = colorStyle,
                     colorSpec = colorSpec,
@@ -266,6 +268,12 @@ class SettingsViewModel(
     fun setModuleDescriptionMaxLines(lines: Int) {
         repo.moduleDescriptionMaxLines = lines
         _uiState.update { it.copy(moduleDescriptionMaxLines = lines) }
+    }
+
+    fun setModuleBannerMode(mode: Int) {
+        val safeMode = mode.coerceIn(0, 2)
+        repo.moduleBannerMode = safeMode
+        _uiState.update { it.copy(moduleBannerMode = safeMode) }
     }
 
     fun setEnableWebDebugging(enabled: Boolean) {

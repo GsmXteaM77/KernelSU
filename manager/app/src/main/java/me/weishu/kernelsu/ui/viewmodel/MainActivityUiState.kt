@@ -14,5 +14,6 @@ data class MainActivityUiState(
     val enableSwipeDismiss: Boolean,
     val pagerInterceptionMode: Int,
     val moduleDescriptionMaxLines: Int = 4,
+    val moduleBannerMode: Int = 0,
     val uiMode: UiMode,
 )
