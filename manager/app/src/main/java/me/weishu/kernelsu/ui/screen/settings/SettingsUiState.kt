@@ -75,7 +75,6 @@ data class SettingsScreenActions(
     val onSetCheckUpdate: (Boolean) -> Unit,
     val onSetCheckModuleUpdate: (Boolean) -> Unit,
     val onOpenTheme: () -> Unit,
-    val onOpenThemeEngine: () -> Unit,
     val onSetUiModeIndex: (Int) -> Unit,
     val onSetModuleBannerMode: (Int) -> Unit,
     val onSetModuleBannerStyle: (Int) -> Unit,

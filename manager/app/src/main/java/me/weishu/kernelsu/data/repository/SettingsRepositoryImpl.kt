@@ -119,34 +119,6 @@ class SettingsRepositoryImpl : SettingsRepository {
         get() = prefs.getInt("module_banner_style", 0).coerceIn(0, 3)
         set(value) = prefs.edit { putInt("module_banner_style", value.coerceIn(0, 3)) }
 
-    override var themeEnginePreset: Int
-        get() = prefs.getInt("theme_engine_preset", 0).coerceIn(0, 4)
-        set(value) = prefs.edit { putInt("theme_engine_preset", value.coerceIn(0, 4)) }
-
-    override var themeWallpaperDim: Float
-        get() = prefs.getFloat("theme_wallpaper_dim", 0.45f).coerceIn(0f, 0.85f)
-        set(value) = prefs.edit { putFloat("theme_wallpaper_dim", value.coerceIn(0f, 0.85f)) }
-
-    override var themeWallpaperBlur: Float
-        get() = prefs.getFloat("theme_wallpaper_blur", 12f).coerceIn(0f, 32f)
-        set(value) = prefs.edit { putFloat("theme_wallpaper_blur", value.coerceIn(0f, 32f)) }
-
-    override var themeSurfaceOpacity: Float
-        get() = prefs.getFloat("theme_surface_opacity", 0.82f).coerceIn(0.35f, 1f)
-        set(value) = prefs.edit { putFloat("theme_surface_opacity", value.coerceIn(0.35f, 1f)) }
-
-    override var themeWallpaperVersion: Int
-        get() = prefs.getInt("theme_wallpaper_version", 0).coerceAtLeast(0)
-        set(value) = prefs.edit { putInt("theme_wallpaper_version", value.coerceAtLeast(0)) }
-
-    override var themeFontVersion: Int
-        get() = prefs.getInt("theme_font_version", 0).coerceAtLeast(0)
-        set(value) = prefs.edit { putInt("theme_font_version", value.coerceAtLeast(0)) }
-
-    override var themeFontName: String
-        get() = prefs.getString("theme_font_name", "") ?: ""
-        set(value) = prefs.edit { putString("theme_font_name", value.take(80)) }
-
     override var enableWebDebugging: Boolean
         get() = prefs.getBoolean("enable_web_debugging", false)
         set(value) = prefs.edit { putBoolean("enable_web_debugging", value) }

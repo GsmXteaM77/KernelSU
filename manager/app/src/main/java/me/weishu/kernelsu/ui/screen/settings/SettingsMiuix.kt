@@ -148,11 +148,6 @@ fun SettingPagerMiuix(
                             onSelectedIndexChange = actions.onSetModuleBannerStyle
                         )
                         ArrowPreference(
-                            title = stringResource(id = R.string.theme_engine_title),
-                            summary = stringResource(id = R.string.theme_engine_summary),
-                            onClick = actions.onOpenThemeEngine
-                        )
-                        ArrowPreference(
                             title = stringResource(id = R.string.settings_theme),
                             summary = stringResource(id = R.string.settings_theme_summary),
                             onClick = actions.onOpenTheme
