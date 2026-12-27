@@ -5,6 +5,7 @@
 #include <linux/version.h>
 #include <linux/sched/signal.h>
 
+#include "feature/susfs.h"
 #include "policy/allowlist.h"
 #include "selinux/selinux.h"
 #include "compat/jailbreak.h"
@@ -115,7 +116,12 @@ void ksu_mark_running_process(void)
         bool is_shell = uid == 2000;
         // before boot completed, we shall mark init for marking zygote
         bool is_init = t->pid == 1;
-        ksu_mark_task(t, ksu_root_process || is_zygote_process || is_shell || is_init || ksu_is_allow_uid(uid));
+        /* While SusFS is ON, app processes must be marked too: its
+         * getdents64 listing filter rides the syscall dispatcher, which
+         * only reaches marked tasks. Turning SusFS OFF and refreshing
+         * restores the standard mark set. */
+        ksu_mark_task(t, ksu_root_process || is_zygote_process || is_shell || is_init || ksu_is_allow_uid(uid) ||
+                             (ksu_susfs_enabled() && uid >= 10000));
         ksu_put_cred(cred);
     }
     read_unlock(&tasklist_lock);

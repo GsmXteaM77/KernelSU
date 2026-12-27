@@ -17,11 +17,22 @@
  * - Rules are added at runtime via /proc/susfs_path and /proc/susfs_mount
  *   (root only). Nothing is hidden until the feature toggle is turned ON
  *   and rules exist.
+ * - Directory listings are filtered in the getdents64 syscall hook
+ *   (dispatcher in hook/syscall_hook_manager.c): LSM has no readdir hook,
+ *   and filtering the linux_dirent64 records the original syscall already
+ *   produced needs no kernel text patching, so it stays clear of the
+ *   Samsung RKP/PXN hazards. The dispatcher only reaches marked tasks, so
+ *   enabling the feature also marks app processes (uid >= 10000); see
+ *   hook/tp_marker.c and hook/setuid_hook.c. Compat (32-bit) tasks are
+ *   skipped by the sys_enter redirect and are not filtered.
  */
 #include <linux/cred.h>
 #include <linux/dcache.h>
+#include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/limits.h>
 #include <linux/list.h>
+#include <linux/stddef.h>
 #include <linux/spinlock.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -30,10 +41,14 @@
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 
+#include "arch.h"
 #include "compat/jailbreak.h"
 #include "feature/susfs.h"
 #include "hook/lsm_hook.h"
+#include "hook/syscall_hook.h"
+#include "hook/tp_marker.h"
 #include "policy/feature.h"
 
 #include "klog.h" // IWYU pragma: keep
@@ -94,6 +109,20 @@ static bool susfs_path_matches(const char *path, struct list_head *rules)
     return false;
 }
 
+/* Single matching entry point shared by inode_permission and the
+ * getdents64 listing filter, so access hiding and listing hiding can
+ * never diverge. Caller must not hold susfs_rules_lock. */
+static bool susfs_path_hidden(const char *path)
+{
+    bool hide;
+
+    spin_lock(&susfs_rules_lock);
+    hide = susfs_path_matches(path, &susfs_path_rules) ||
+           (susfs_hide_mounts && susfs_path_matches(path, &susfs_mount_rules));
+    spin_unlock(&susfs_rules_lock);
+    return hide;
+}
+
 typedef int (*inode_permission_fn)(struct inode *inode, int mask);
 static inode_permission_fn callthru_inode_permission;
 
@@ -110,12 +139,8 @@ static int __nocfi my_inode_permission(struct inode *inode, int mask)
 
             if (dentry) {
                 path = dentry_path_raw(dentry, buf, PATH_MAX);
-                if (!IS_ERR(path)) {
-                    spin_lock(&susfs_rules_lock);
-                    hide = susfs_path_matches(path, &susfs_path_rules) ||
-                           (susfs_hide_mounts && susfs_path_matches(path, &susfs_mount_rules));
-                    spin_unlock(&susfs_rules_lock);
-                }
+                if (!IS_ERR(path))
+                    hide = susfs_path_hidden(path);
                 dput(dentry);
             }
             kfree(buf);
@@ -131,6 +156,180 @@ static int __nocfi my_inode_permission(struct inode *inode, int mask)
 
 static struct ksu_lsm_hook susfs_inode_permission_hook =
     KSU_LSM_HOOK_INIT(inode_permission, "selinux_inode_permission", my_inode_permission, 0);
+
+/* UAPI layout of getdents64 records (identical on arm64/x86_64/riscv64);
+ * defined locally so the filter does not depend on <linux/dirent.h>
+ * availability across KMIs. */
+struct susfs_dirent64 {
+    u64 d_ino;
+    s64 d_off;
+    unsigned short d_reclen;
+    unsigned char d_type;
+    char d_name[];
+};
+
+/* Bound the per-call kernel buffers regardless of the user count; the
+ * original syscall is invoked with at most this many bytes at a time,
+ * which is always legal (userspace must handle short reads). */
+#define SUSFS_DIRENT_CHUNK (128 * 1024)
+
+/*
+ * Compact the records in @in[0..@len) into @out, dropping entries whose
+ * full path (@parent + "/" + d_name) matches a hiding rule. The tail of
+ * @out past the visible length is zeroed so hidden names never leak in
+ * leftover bytes. Returns the visible length, or -EINVAL if a record is
+ * malformed (caller then fails open with the original result untouched).
+ * @full is a PATH_MAX scratch buffer. Entries whose full path does not
+ * fit are kept (fail open; rules are at most SUSFS_MAX_PATH long, and a
+ * direct child of an over-long parent can only match via a rule prefix
+ * shorter than the parent, which inode_permission still enforces).
+ */
+static long susfs_filter_dirents(const char *in, long len, const char *parent, char *out, char *full)
+{
+    const size_t name_off = offsetof(struct susfs_dirent64, d_name);
+    const size_t parent_len = strlen(parent);
+    const bool parent_is_root = parent_len == 1 && parent[0] == '/';
+    long off = 0, out_off = 0;
+
+    while (off < len) {
+        const struct susfs_dirent64 *d = (const void *)(in + off);
+        size_t name_len, full_len;
+        bool hide = false;
+
+        if (len - off < (long)name_off + 1)
+            return -EINVAL;
+        if (d->d_reclen < name_off + 1 || d->d_reclen > len - off)
+            return -EINVAL;
+        name_len = strnlen(d->d_name, d->d_reclen - name_off);
+        if (name_len == d->d_reclen - name_off)
+            return -EINVAL; /* no NUL inside the record */
+
+        full_len = (parent_is_root ? 0 : parent_len) + 1 + name_len;
+        if (full_len < PATH_MAX) {
+            char *p = full;
+
+            if (!parent_is_root) {
+                memcpy(p, parent, parent_len);
+                p += parent_len;
+            }
+            *p++ = '/';
+            memcpy(p, d->d_name, name_len + 1);
+            hide = susfs_path_hidden(full);
+        }
+
+        if (!hide) {
+            memcpy(out + out_off, d, d->d_reclen);
+            out_off += d->d_reclen;
+        }
+        off += d->d_reclen;
+    }
+
+    if (out_off < len)
+        memset(out + out_off, 0, len - out_off);
+    return out_off;
+}
+
+long __nocfi ksu_susfs_handle_getdents64(int orig_nr, const struct pt_regs *regs)
+{
+    struct file *file;
+    char *parent_buf, *parent, *in = NULL, *out = NULL, *full = NULL;
+    void __user *dirp;
+    unsigned long orig_count;
+    long ret;
+    int fd;
+
+    if (!ksu_susfs_enabled() || current_uid().val < 10000)
+        return ksu_syscall_table[orig_nr](regs);
+
+    fd = (int)PT_REGS_SYSCALL_PARM1(regs);
+    dirp = (void __user *)PT_REGS_PARM2(regs);
+    orig_count = PT_REGS_PARM3(regs);
+    if (!orig_count || !dirp)
+        return ksu_syscall_table[orig_nr](regs);
+
+    /* No rules, nothing can be hidden: keep the fast path exact. */
+    spin_lock(&susfs_rules_lock);
+    ret = susfs_path_count + (susfs_hide_mounts ? susfs_mount_count : 0);
+    spin_unlock(&susfs_rules_lock);
+    if (!ret)
+        return ksu_syscall_table[orig_nr](regs);
+
+    /* Parent path from the fd, before consuming any entries. If it
+     * cannot be derived, fail open with the unfiltered syscall. */
+    parent_buf = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!parent_buf)
+        return ksu_syscall_table[orig_nr](regs);
+    file = fget(fd);
+    if (!file) {
+        kfree(parent_buf);
+        return ksu_syscall_table[orig_nr](regs);
+    }
+    parent = d_path(&file->f_path, parent_buf, PATH_MAX);
+    fput(file);
+    if (IS_ERR(parent)) {
+        kfree(parent_buf);
+        return ksu_syscall_table[orig_nr](regs);
+    }
+    /* d_path appends " (deleted)" for unlinked directories; strip it so
+     * matching still works for a deleted-but-open directory. */
+    {
+        size_t plen = strlen(parent);
+
+        if (plen > 10 && !strcmp(parent + plen - 10, " (deleted)"))
+            parent[plen - 10] = '\0';
+    }
+
+    in = kvmalloc(SUSFS_DIRENT_CHUNK, GFP_KERNEL);
+    out = kvmalloc(SUSFS_DIRENT_CHUNK, GFP_KERNEL);
+    full = kmalloc(PATH_MAX, GFP_KERNEL);
+    if (!in || !out || !full) {
+        ret = ksu_syscall_table[orig_nr](regs);
+        goto out_free;
+    }
+
+    if (orig_count > SUSFS_DIRENT_CHUNK)
+        PT_REGS_PARM3((struct pt_regs *)regs) = SUSFS_DIRENT_CHUNK;
+
+    for (;;) {
+        long visible;
+
+        ret = ksu_syscall_table[orig_nr](regs);
+        if (ret <= 0)
+            break; /* EOF (0) or error: nothing visible was consumed */
+        if (copy_from_user(in, dirp, ret)) {
+            /* Buffer became unreadable after the original syscall
+             * wrote it (racing unmap); the entries are consumed and
+             * cannot be replayed, so report the fault honestly. */
+            ret = -EFAULT;
+            break;
+        }
+        visible = susfs_filter_dirents(in, ret, parent, out, full);
+        if (visible < 0)
+            break; /* malformed records: fail open, original untouched */
+        if (visible == 0)
+            continue; /* whole chunk hidden: fetch the next one rather
+                       * than faking EOF in the middle of the directory */
+        if (copy_to_user(dirp, out, ret)) {
+            /* Partial copy may have corrupted the user buffer; restore
+             * the pristine records, then report the fault. */
+            if (copy_to_user(dirp, in, ret)) {
+                /* Best effort restore; the fault is reported below. */
+            }
+            ret = -EFAULT;
+            break;
+        }
+        ret = visible;
+        break;
+    }
+
+    PT_REGS_PARM3((struct pt_regs *)regs) = orig_count;
+out_free:
+    kvfree(in);
+    kvfree(out);
+    kfree(full);
+    kfree(parent_buf);
+    return ret;
+}
 
 static int susfs_add_rule(struct list_head *rules, unsigned int *count, const char *path)
 {
@@ -232,6 +431,12 @@ static int susfs_feature_set(u64 value)
         static_key_enable(&ksu_susfs_key.key);
     else
         static_key_disable(&ksu_susfs_key.key);
+    /* The getdents64 filter rides the syscall dispatcher, which only
+     * reaches marked tasks. Refresh marks so app processes (uid >=
+     * 10000) are marked while ON and restored to the standard set
+     * (root/zygote/shell/init/allowlist) when turned OFF. New app
+     * processes are handled in ksu_handle_setresuid(). */
+    ksu_mark_running_process();
     pr_info("susfs: set to %d\n", enable);
     return 0;
 }
@@ -269,7 +474,7 @@ void __init ksu_susfs_init(void)
 
     proc_create_data("susfs_path", 0600, NULL, &susfs_proc_ops, NULL);
     proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops, (void *)1);
-    pr_info("susfs: Batch B ready, default OFF\n");
+    pr_info("susfs: Batch B ready (sus_path/sus_mount + listing filter), default OFF\n");
 }
 
 void __exit ksu_susfs_exit(void)

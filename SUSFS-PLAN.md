@@ -174,5 +174,14 @@ dan perubahan di sana wajib batch tersendiri.
 - inode_permission satu pemilik slot, call-through original via stub RKP
   bila aktif; tanpa call-through hook dibatalkan dan fitur tidak bisa ON.
 - Tanpa trampoline inline (hindari PXN/va_bits Samsung).
+- Directory-listing hiding selesai di kode (2026-12-27): hook getdents64
+  lewat syscall dispatcher menyaring record linux_dirent64 untuk
+  uid >= 10000 saat fitur ON, pencocokan sama persis dengan
+  inode_permission (helper bersama susfs_path_hidden). Menyalakan fitur
+  menandai proses aplikasi agar dispatcher menjangkaunya; mematikan
+  mengembalikan set tanda standar. Tugas compat 32-bit tidak terfilter
+  (redirect sys_enter melewatinya). Logika penyaringan teruji di
+  userspace (pemadatan, ekor buffer dinolkan, record rusak fail-open);
+  chunk yang habis tersaring mengambil chunk berikutnya, bukan EOF palsu.
 - Belum terverifikasi: build CI, uji SM-X115, konflik hybrid_mount,
   dentry alias path untuk mountpoint.
