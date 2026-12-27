@@ -329,3 +329,33 @@ dan perubahan di sana wajib batch tersendiri.
   relevan terbatas), PASS/FAIL/SKIP jujur.
 - Status: menunggu laporan uji perangkat; belum ditandai lolos.
   Perbaikan kode hanya dilakukan bila laporan membuktikan celah nyata.
+
+## Hasil verify1 + perbaikan verify2 (2026-12-28, menunggu uji verify2)
+- verify1 di SM-X115: PASS=30 FAIL=7 SKIP=2. Regresi Batch B,
+  sus_kstat, open_redirect lolos. Hybrid Mount metamodule aktif
+  (/data/adb/modules/hybrid_mount) dan mount metamodule/hybrid tidak
+  terlihat aplikasi di mountinfo (overlay=2, data-adb=0,
+  metamodule=0). SELinux Enforcing, avc denied=0, policyload=0,
+  tidak ada denial/error RKP/DEFEX, dmesg susfs normal.
+- Celah nyata verify1: (1) listing lewat bind-mount parent alias
+  masih menampilkan sus_path dan sus_mount (akses lewat alias dan
+  symlink/bind-file sudah ditolak); (2) aplikasi masih bisa
+  me-listing isi mountpoint sus_mount langsung (membaca berkas di
+  dalamnya ditolak); (3) baris mount sus_mount bocor ke aplikasi
+  lewat /proc/self/mounts dan /proc/self/mountinfo.
+- FAIL skrip verify1: hardlink gagal dibuat (SKIP) tetapi cek root
+  hardlink tetap FAIL; hitungan panic/oops/BUG=0 tetapi vonis FAIL.
+  Keduanya diperbaiki di skrip verify2 (semua cek hardlink SKIP bila
+  hardlink gagal; satu pola dmesg yang sama untuk hitungan, baris
+  ditampilkan, dan vonis).
+- Perbaikan verify2: aturan menangkap identitas dev+ino target dan
+  covered dentry saat didaftarkan (refresh saat didaftarkan ulang atau
+  target baru ada); inode_permission dan getdents64 menolak/menyaring
+  berdasarkan identitas, termasuk direktori mountpoint itu sendiri;
+  open /proc/{self,thread-self,<pid>}/mounts|mountinfo oleh aplikasi
+  mengembalikan snapshot anon-inode tersaring dari baris sus_mount.
+  Root dan keadaan OFF identik asli, tanpa patch teks kernel.
+  /proc/self/mountstats belum disaring.
+- Spoof uname/cmdline tetap DITUNDA, tidak diuji/diaktifkan pada
+  verify2. Status celah di atas: perbaikan terimplementasi, menunggu
+  laporan verify2 di perangkat; belum ditandai lolos.

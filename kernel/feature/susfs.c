@@ -34,6 +34,12 @@
  *   hook/syscall_event_bridge.c). No kernel text patching. Sub-toggle
  *   kstat=1 via /proc/susfs_kstat, default OFF, only while the main
  *   SusFS toggle is ON and only for uid >= 10000; root sees real values.
+ * - verify2 identity/proc fixes: rules capture dev+ino (and covered
+ *   dentry) identity at registration, so bind-mount parent listings,
+ *   hardlinks and the sus_mount directory itself are denied by inode
+ *   identity, not only textual path; /proc/{self,<pid>}/mounts and
+ *   mountinfo opens by apps return a filtered anon-inode snapshot so
+ *   hidden mounts do not leak as proc lines. Spoof stays untouched.
  * - Directory listings are filtered in the getdents64 syscall hook
  *   (dispatcher in hook/syscall_hook_manager.c): LSM has no readdir hook,
  *   and filtering the linux_dirent64 records the original syscall already
@@ -43,6 +49,7 @@
  *   hook/tp_marker.c and hook/setuid_hook.c. Compat (32-bit) tasks are
  *   skipped by the sys_enter redirect and are not filtered.
  */
+#include <linux/anon_inodes.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/file.h>
@@ -90,6 +97,22 @@ static bool susfs_spoof_enabled;
 struct susfs_rule {
     struct list_head list;
     char path[SUSFS_MAX_PATH];
+    /* Identity captured at registration (verify2): dev+ino of the
+     * resolved target, plus the covered dentry identity (the inode
+     * named by the parent directory entry). For a mountpoint the two
+     * differ: dev/ino is the mounted root, covered_* is the underlying
+     * directory a parent listing actually names. Identity matching is
+     * what closes bind-mount/hardlink alias listings, where the textual
+     * path differs but the inode is the same. has_id is false when the
+     * target did not exist at registration; such rules match textually
+     * only until a later sleepable context refreshes them or the rule
+     * is re-registered (which also refreshes a replaced target). */
+    dev_t dev;
+    unsigned long ino;
+    dev_t covered_dev;
+    unsigned long covered_ino;
+    bool has_id;
+    bool has_covered;
 };
 
 static LIST_HEAD(susfs_path_rules);
@@ -174,6 +197,143 @@ static bool susfs_path_hidden(const char *path)
     return hide;
 }
 
+/* Identity match against sus_path rules and, when hide_mounts is on,
+ * sus_mount rules. Safe in atomic context (spinlock only), so
+ * inode_permission can use it: this is what denies opening/listing a
+ * registered mountpoint directory itself (its root inode identity),
+ * hardlinks, and bind-mounted aliases, none of which the textual
+ * dentry path reliably names. */
+static bool susfs_identity_hidden(dev_t dev, unsigned long ino)
+{
+    struct susfs_rule *rule;
+    bool hide = false;
+
+    spin_lock(&susfs_rules_lock);
+    list_for_each_entry (rule, &susfs_path_rules, list) {
+        if ((rule->has_id && rule->dev == dev && rule->ino == ino) ||
+            (rule->has_covered && rule->covered_dev == dev && rule->covered_ino == ino)) {
+            hide = true;
+            goto out;
+        }
+    }
+    if (susfs_hide_mounts) {
+        list_for_each_entry (rule, &susfs_mount_rules, list) {
+            if ((rule->has_id && rule->dev == dev && rule->ino == ino) ||
+                (rule->has_covered && rule->covered_dev == dev && rule->covered_ino == ino)) {
+                hide = true;
+                goto out;
+            }
+        }
+    }
+out:
+    spin_unlock(&susfs_rules_lock);
+    return hide;
+}
+
+/* Capture target + covered identities for @path into @rule fields.
+ * Sleepable context only (kern_path). Root registering a rule bypasses
+ * the app-only hiding, so resolution is not blocked by our own hook.
+ * Failure leaves has_id/has_covered false: textual matching still
+ * applies, exactly as before verify2. */
+static void susfs_capture_identity(const char *path, struct susfs_rule *rule)
+{
+    struct path resolved;
+    const char *slash;
+    char parent[SUSFS_MAX_PATH];
+    size_t plen;
+
+    rule->has_id = false;
+    rule->has_covered = false;
+    if (!kern_path(path, LOOKUP_FOLLOW, &resolved)) {
+        struct inode *inode = d_inode(resolved.dentry);
+
+        if (inode) {
+            rule->dev = inode->i_sb->s_dev;
+            rule->ino = inode->i_ino;
+            rule->has_id = true;
+        }
+        path_put(&resolved);
+    }
+    slash = strrchr(path, '/');
+    if (!slash || slash == path)
+        return;
+    plen = slash - path;
+    if (plen >= sizeof(parent))
+        return;
+    memcpy(parent, path, plen);
+    parent[plen] = '\0';
+    if (!kern_path(parent, LOOKUP_FOLLOW, &resolved)) {
+        struct qstr q = { .name = slash + 1, .len = strlen(slash + 1) };
+        struct dentry *child;
+
+        q.hash = full_name_hash(resolved.dentry, q.name, q.len);
+        child = d_lookup(resolved.dentry, &q);
+        if (child) {
+            struct inode *inode = d_inode(child);
+
+            if (inode) {
+                rule->covered_dev = inode->i_sb->s_dev;
+                rule->covered_ino = inode->i_ino;
+                rule->has_covered = true;
+            }
+            dput(child);
+        }
+        path_put(&resolved);
+    }
+}
+
+/* Refresh identities for rules registered before their target existed.
+ * Sleepable contexts only (getdents64/openat handlers); bounded by the
+ * rule cap. A replaced target keeps its old identity until the rule is
+ * re-registered, which refreshes it in susfs_add_rule(). */
+static void susfs_refresh_missing_identities(void)
+{
+    char (*paths)[SUSFS_MAX_PATH];
+    struct susfs_rule *rule;
+    unsigned int i, n = 0;
+
+    paths = kvmalloc_array(SUSFS_MAX_RULES * 2, SUSFS_MAX_PATH, GFP_KERNEL);
+    if (!paths)
+        return;
+    spin_lock(&susfs_rules_lock);
+    list_for_each_entry (rule, &susfs_path_rules, list)
+        if (!rule->has_id && n < SUSFS_MAX_RULES * 2)
+            memcpy(paths[n++], rule->path, SUSFS_MAX_PATH);
+    list_for_each_entry (rule, &susfs_mount_rules, list)
+        if (!rule->has_id && n < SUSFS_MAX_RULES * 2)
+            memcpy(paths[n++], rule->path, SUSFS_MAX_PATH);
+    spin_unlock(&susfs_rules_lock);
+
+    for (i = 0; i < n; i++) {
+        struct susfs_rule tmp = { 0 };
+
+        susfs_capture_identity(paths[i], &tmp);
+        if (!tmp.has_id && !tmp.has_covered)
+            continue;
+        spin_lock(&susfs_rules_lock);
+        list_for_each_entry (rule, &susfs_path_rules, list)
+            if (!strcmp(rule->path, paths[i]) && !rule->has_id) {
+                rule->dev = tmp.dev;
+                rule->ino = tmp.ino;
+                rule->covered_dev = tmp.covered_dev;
+                rule->covered_ino = tmp.covered_ino;
+                rule->has_id = tmp.has_id;
+                rule->has_covered = tmp.has_covered;
+            }
+        list_for_each_entry (rule, &susfs_mount_rules, list)
+            if (!strcmp(rule->path, paths[i]) && !rule->has_id) {
+                rule->dev = tmp.dev;
+                rule->ino = tmp.ino;
+                rule->covered_dev = tmp.covered_dev;
+                rule->covered_ino = tmp.covered_ino;
+                rule->has_id = tmp.has_id;
+                rule->has_covered = tmp.has_covered;
+            }
+        spin_unlock(&susfs_rules_lock);
+    }
+    kvfree(paths);
+}
+
 typedef int (*inode_permission_fn)(struct inode *inode, int mask);
 static inode_permission_fn callthru_inode_permission;
 
@@ -183,6 +343,12 @@ static int __nocfi my_inode_permission(struct inode *inode, int mask)
     bool hide = false;
 
     if (ksu_susfs_enabled() && current_uid().val >= 10000 && inode) {
+        /* Identity first: mountpoint root, hardlink and bind aliases
+         * share the registered inode even when no alias path matches
+         * textually. This also denies opening a sus_mount directory
+         * itself, so its contents cannot be listed. */
+        if (susfs_identity_hidden(inode->i_sb->s_dev, inode->i_ino))
+            return -ENOENT;
         buf = kmalloc(PATH_MAX, GFP_ATOMIC);
         if (buf) {
             /* dentry path of the inode's first alias; best-effort. */
@@ -224,6 +390,69 @@ struct susfs_dirent64 {
  * which is always legal (userspace must handle short reads). */
 #define SUSFS_DIRENT_CHUNK (128 * 1024)
 
+/* True when a listing entry is a registered target under an alias
+ * name/path. Primary check is the cached child dentry's inode identity
+ * (hardlink, bind-mounted parent, covered mountpoint directory). The
+ * kern_path fallback covers a bind-mounted file, whose parent entry
+ * names the covered file while resolution reaches the target inode;
+ * it only runs on an ino/basename collision so ordinary listings do
+ * no extra path walks. Sleepable context (getdents64 handler). */
+static bool susfs_entry_identity_hidden(struct dentry *parent_dentry, const char *name, size_t name_len, u64 d_ino,
+                                        const char *full)
+{
+    struct susfs_rule *rule;
+    struct qstr q = { .name = name, .len = name_len };
+    struct dentry *child;
+    bool trigger = false;
+
+    if ((name_len == 1 && name[0] == '.') || (name_len == 2 && name[0] == '.' && name[1] == '.'))
+        return false;
+    if (parent_dentry) {
+        q.hash = full_name_hash(parent_dentry, name, name_len);
+        child = d_lookup(parent_dentry, &q);
+        if (child) {
+            struct inode *inode = d_inode(child);
+            bool hide = inode && susfs_identity_hidden(inode->i_sb->s_dev, inode->i_ino);
+
+            dput(child);
+            if (hide)
+                return true;
+        }
+    }
+    spin_lock(&susfs_rules_lock);
+    list_for_each_entry (rule, &susfs_path_rules, list) {
+        const char *base = strrchr(rule->path, '/');
+
+        if ((rule->has_id && rule->ino == d_ino) || (base && strlen(base + 1) == name_len &&
+                                                     !memcmp(base + 1, name, name_len)))
+            trigger = true;
+    }
+    if (susfs_hide_mounts) {
+        list_for_each_entry (rule, &susfs_mount_rules, list) {
+            const char *base = strrchr(rule->path, '/');
+
+            if ((rule->has_id && rule->ino == d_ino) ||
+                (base && strlen(base + 1) == name_len && !memcmp(base + 1, name, name_len)))
+                trigger = true;
+        }
+    }
+    spin_unlock(&susfs_rules_lock);
+    if (!trigger || !full)
+        return false;
+    {
+        struct path resolved;
+        bool hide = false;
+
+        if (!kern_path(full, LOOKUP_FOLLOW, &resolved)) {
+            struct inode *inode = d_inode(resolved.dentry);
+
+            hide = inode && susfs_identity_hidden(inode->i_sb->s_dev, inode->i_ino);
+            path_put(&resolved);
+        }
+        return hide;
+    }
+}
+
 /*
  * Compact the records in @in[0..@len) into @out, dropping entries whose
  * full path (@parent + "/" + d_name) matches a hiding rule. The tail of
@@ -235,7 +464,8 @@ struct susfs_dirent64 {
  * direct child of an over-long parent can only match via a rule prefix
  * shorter than the parent, which inode_permission still enforces).
  */
-static long susfs_filter_dirents(const char *in, long len, const char *parent, char *out, char *full)
+static long susfs_filter_dirents(const char *in, long len, const char *parent, struct dentry *parent_dentry, char *out,
+                                 char *full)
 {
     const size_t name_off = offsetof(struct susfs_dirent64, d_name);
     const size_t parent_len = strlen(parent);
@@ -265,7 +495,10 @@ static long susfs_filter_dirents(const char *in, long len, const char *parent, c
             }
             *p++ = '/';
             memcpy(p, d->d_name, name_len + 1);
-            hide = susfs_path_hidden(full);
+            hide = susfs_path_hidden(full) ||
+                   susfs_entry_identity_hidden(parent_dentry, d->d_name, name_len, d->d_ino, full);
+        } else {
+            hide = susfs_entry_identity_hidden(parent_dentry, d->d_name, name_len, d->d_ino, NULL);
         }
 
         if (!hide) {
@@ -282,7 +515,7 @@ static long susfs_filter_dirents(const char *in, long len, const char *parent, c
 
 long __nocfi ksu_susfs_handle_getdents64(int orig_nr, const struct pt_regs *regs)
 {
-    struct file *file;
+    struct file *file = NULL;
     char *parent_buf, *parent, *in = NULL, *out = NULL, *full = NULL;
     void __user *dirp;
     unsigned long orig_count;
@@ -310,14 +543,22 @@ long __nocfi ksu_susfs_handle_getdents64(int orig_nr, const struct pt_regs *regs
     parent_buf = kmalloc(PATH_MAX, GFP_KERNEL);
     if (!parent_buf)
         return ksu_syscall_table[orig_nr](regs);
+    susfs_refresh_missing_identities();
     file = fget(fd);
     if (!file) {
         kfree(parent_buf);
         return ksu_syscall_table[orig_nr](regs);
     }
+    /* Listing a registered mountpoint (or hidden directory) itself:
+     * deny even when the fd was opened before the rule existed.
+     * inode_permission already denies a fresh open by identity. */
+    if (susfs_identity_hidden(file_inode(file)->i_sb->s_dev, file_inode(file)->i_ino)) {
+        ret = -ENOENT;
+        goto out_free;
+    }
     parent = d_path(&file->f_path, parent_buf, PATH_MAX);
-    fput(file);
     if (IS_ERR(parent)) {
+        fput(file);
         kfree(parent_buf);
         return ksu_syscall_table[orig_nr](regs);
     }
@@ -354,7 +595,7 @@ long __nocfi ksu_susfs_handle_getdents64(int orig_nr, const struct pt_regs *regs
             ret = -EFAULT;
             break;
         }
-        visible = susfs_filter_dirents(in, ret, parent, out, full);
+        visible = susfs_filter_dirents(in, ret, parent, file->f_path.dentry, out, full);
         if (visible < 0)
             break; /* malformed records: fail open, original untouched */
         if (visible == 0)
@@ -379,6 +620,8 @@ out_free:
     kvfree(out);
     kfree(full);
     kfree(parent_buf);
+    if (file)
+        fput(file);
     return ret;
 }
 
@@ -1080,11 +1323,396 @@ static bool susfs_try_open_redirect(int dirfd, const char __user *pathname, int 
     return susfs_open_target(target, flags, mode, ret);
 }
 
+/*
+ * /proc mounts/mountinfo filtering (verify2).
+ *
+ * verify1 proved a sus_mount mountpoint hidden from listings still
+ * leaked to apps as a line in /proc/self/mounts and
+ * /proc/self/mountinfo. For app uids with hide_mounts on, an open of
+ * /proc/{self,thread-self,<pid>}/mounts|mountinfo (or the /proc/mounts
+ * symlink) instead returns an anon-inode snapshot: the original file
+ * is read with the caller's credentials at open time, lines whose
+ * mountpoint matches a sus_mount rule (textually, by identity on a
+ * basename collision, or containing the rule path in a field) are
+ * dropped, and the rest is served through read/llseek fops. Snapshot
+ * semantics differ from procfs only in that mounts changed after open
+ * are not reflected, which matches how most readers consume the file.
+ * Root, feature OFF, hide_mounts OFF, no mount rules, write opens and
+ * O_PATH all run the original syscall untouched. Errors after a match
+ * are honest errors, never a fall-back to the unfiltered file.
+ * /proc/self/mountstats is not filtered (documented limitation).
+ */
+#define SUSFS_PROC_MOUNTS_CAP (2 * 1024 * 1024)
+
+struct susfs_mounts_snapshot {
+    char *buf;
+    size_t len;
+};
+
+static ssize_t susfs_mounts_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
+{
+    struct susfs_mounts_snapshot *snap = file->private_data;
+    size_t avail;
+
+    if (*ppos < 0)
+        return -EINVAL;
+    if ((size_t)*ppos >= snap->len)
+        return 0;
+    avail = snap->len - (size_t)*ppos;
+    if (count > avail)
+        count = avail;
+    if (copy_to_user(buf, snap->buf + *ppos, count))
+        return -EFAULT;
+    *ppos += count;
+    return count;
+}
+
+static loff_t susfs_mounts_llseek(struct file *file, loff_t offset, int whence)
+{
+    struct susfs_mounts_snapshot *snap = file->private_data;
+    loff_t pos;
+
+    switch (whence) {
+    case SEEK_SET:
+        pos = offset;
+        break;
+    case SEEK_CUR:
+        pos = file->f_pos + offset;
+        break;
+    case SEEK_END:
+        pos = (loff_t)snap->len + offset;
+        break;
+    default:
+        return -EINVAL;
+    }
+    if (pos < 0)
+        return -EINVAL;
+    file->f_pos = pos;
+    return pos;
+}
+
+static int susfs_mounts_release(struct inode *inode, struct file *file)
+{
+    struct susfs_mounts_snapshot *snap = file->private_data;
+
+    (void)inode;
+    kvfree(snap->buf);
+    kfree(snap);
+    return 0;
+}
+
+static const struct file_operations susfs_mounts_fops = {
+    .owner = THIS_MODULE,
+    .read = susfs_mounts_read,
+    .llseek = susfs_mounts_llseek,
+    .release = susfs_mounts_release,
+};
+
+/* Extract space-separated field @idx of a proc mounts line into @out,
+ * decoding octal escapes (\040 space, \011 tab, \012 newline, \134
+ * backslash) procfs uses. Returns false when the field is absent. */
+static bool susfs_mounts_field(const char *line, size_t len, int idx, char *out, size_t out_size)
+{
+    size_t i = 0, o = 0;
+    int field = 0;
+
+    while (i < len && field < idx) {
+        if (line[i++] == ' ')
+            field++;
+    }
+    if (field != idx)
+        return false;
+    while (i < len && line[i] != ' ' && line[i] != '\n') {
+        char c = line[i];
+
+        if (c == '\\' && i + 3 < len && line[i + 1] >= '0' && line[i + 1] <= '7' && line[i + 2] >= '0' &&
+            line[i + 2] <= '7' && line[i + 3] >= '0' && line[i + 3] <= '7') {
+            c = (char)(((line[i + 1] - '0') << 6) | ((line[i + 2] - '0') << 3) | (line[i + 3] - '0'));
+            i += 4;
+        } else {
+            i++;
+        }
+        if (o + 1 < out_size)
+            out[o++] = c;
+    }
+    out[o] = '\0';
+    return o > 0;
+}
+
+struct susfs_mount_rule_copy {
+    char path[SUSFS_MAX_PATH];
+    dev_t dev;
+    unsigned long ino;
+    bool has_id;
+};
+
+static bool susfs_mounts_line_hidden(const char *line, size_t len, bool mountinfo,
+                                     const struct susfs_mount_rule_copy *rules, unsigned int nrules)
+{
+    char field[SUSFS_MAX_PATH];
+    unsigned int i;
+    int f;
+
+    /* Mountpoint is field 2 in mounts, field 5 in mountinfo. */
+    if (!susfs_mounts_field(line, len, mountinfo ? 4 : 1, field, sizeof(field)))
+        return false;
+    for (i = 0; i < nrules; i++) {
+        size_t rlen = strlen(rules[i].path);
+        const char *base = strrchr(rules[i].path, '/');
+
+        if (!strncmp(field, rules[i].path, rlen) && (field[rlen] == '\0' || field[rlen] == '/'))
+            return true;
+        /* Rule registered through an alias path: the proc line names
+         * the canonical mountpoint, so compare identity when the
+         * basename collides. Resolution failure (our own identity
+         * denial on the mount root) with a basename collision is
+         * treated as hidden rather than leaking the line. */
+        if (rules[i].has_id && base) {
+            const char *fbase = strrchr(field, '/');
+
+            if (fbase && !strcmp(fbase + 1, base + 1)) {
+                struct path resolved;
+
+                if (kern_path(field, LOOKUP_FOLLOW, &resolved))
+                    return true;
+                {
+                    struct inode *inode = d_inode(resolved.dentry);
+                    bool match = inode && inode->i_sb->s_dev == rules[i].dev && inode->i_ino == rules[i].ino;
+
+                    path_put(&resolved);
+                    if (match)
+                        return true;
+                }
+            }
+        }
+    }
+    /* Any early field naming the rule path (source/root of an overlay
+     * or bind) would leak it even when the mountpoint itself differs. */
+    for (f = 0; f < 6; f++) {
+        if (!susfs_mounts_field(line, len, f, field, sizeof(field)))
+            break;
+        for (i = 0; i < nrules; i++)
+            if (strstr(field, rules[i].path))
+                return true;
+    }
+    return false;
+}
+
+/* Compact @buf in place, dropping hidden mount lines. Returns the new
+ * length. Lines without a trailing newline at EOF are kept/dropped by
+ * the same rule. */
+static size_t susfs_filter_mounts_buf(char *buf, size_t len, bool mountinfo,
+                                      const struct susfs_mount_rule_copy *rules, unsigned int nrules)
+{
+    size_t off = 0, out = 0;
+
+    while (off < len) {
+        size_t end = off;
+
+        while (end < len && buf[end] != '\n')
+            end++;
+        if (end < len)
+            end++; /* include newline */
+        if (!susfs_mounts_line_hidden(buf + off, end - off, mountinfo, rules, nrules)) {
+            if (out != off)
+                memmove(buf + out, buf + off, end - off);
+            out += end - off;
+        }
+        off = end;
+    }
+    return out;
+}
+
+/* 1 = mounts, 2 = mountinfo, 0 = not a proc mounts file. */
+static int susfs_proc_mounts_kind(const char *path)
+{
+    const char *p;
+    bool mountinfo;
+
+    if (!strcmp(path, "/proc/mounts"))
+        return 1;
+    if (!strcmp(path, "/proc/mountinfo"))
+        return 2;
+    if (strncmp(path, "/proc/", 6))
+        return 0;
+    p = path + 6;
+    if (!strncmp(p, "self/", 5))
+        p += 5;
+    else if (!strncmp(p, "thread-self/", 12))
+        p += 12;
+    else {
+        if (!isdigit(*p))
+            return 0;
+        while (isdigit(*p))
+            p++;
+        if (*p != '/')
+            return 0;
+        p++;
+    }
+    mountinfo = !strcmp(p, "mountinfo");
+    if (mountinfo)
+        return 2;
+    return !strcmp(p, "mounts") ? 1 : 0;
+}
+
+/* Returns true when @ret holds the final result (snapshot fd or an
+ * honest error); false means run the original syscall. */
+static bool susfs_try_proc_mounts_filter(int dirfd, const char __user *pathname, int flags, long *ret)
+{
+    struct susfs_mount_rule_copy *rules;
+    struct susfs_mounts_snapshot *snap;
+    struct susfs_rule *rule;
+    struct file *orig, *file;
+    char *source;
+    unsigned int nrules = 0;
+    size_t cap = 64 * 1024, len = 0;
+    int kind, fd;
+
+    if (!ksu_susfs_enabled() || !susfs_hide_mounts || current_uid().val < 10000)
+        return false;
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_PATH))
+        return false;
+    spin_lock(&susfs_rules_lock);
+    nrules = susfs_mount_count;
+    spin_unlock(&susfs_rules_lock);
+    if (!nrules)
+        return false;
+
+    source = susfs_textual_abs_path(dirfd, pathname);
+    if (!source)
+        return false;
+    kind = susfs_proc_mounts_kind(source);
+    if (!kind) {
+        /* Symlink to a mounts file under another name: only pay for
+         * canonicalisation when the basename looks relevant. */
+        const char *base = strrchr(source, '/');
+
+        if (base && (!strcmp(base + 1, "mounts") || !strcmp(base + 1, "mountinfo"))) {
+            struct path resolved;
+            char *buf = kmalloc(PATH_MAX, GFP_KERNEL);
+
+            if (buf && !kern_path(source, LOOKUP_FOLLOW, &resolved)) {
+                char *canon = d_path(&resolved, buf, PATH_MAX);
+
+                if (!IS_ERR(canon))
+                    kind = susfs_proc_mounts_kind(canon);
+                path_put(&resolved);
+            }
+            kfree(buf);
+        }
+    }
+    if (!kind) {
+        kfree(source);
+        return false;
+    }
+
+    susfs_refresh_missing_identities();
+    rules = kvmalloc_array(SUSFS_MAX_RULES, sizeof(*rules), GFP_KERNEL);
+    snap = kzalloc(sizeof(*snap), GFP_KERNEL);
+    if (!rules || !snap) {
+        kvfree(rules);
+        kfree(snap);
+        kfree(source);
+        return false; /* allocation failure before match: fail open */
+    }
+    spin_lock(&susfs_rules_lock);
+    nrules = 0;
+    list_for_each_entry (rule, &susfs_mount_rules, list) {
+        if (nrules >= SUSFS_MAX_RULES)
+            break;
+        memcpy(rules[nrules].path, rule->path, SUSFS_MAX_PATH);
+        rules[nrules].dev = rule->dev;
+        rules[nrules].ino = rule->ino;
+        rules[nrules].has_id = rule->has_id;
+        nrules++;
+    }
+    spin_unlock(&susfs_rules_lock);
+
+    /* Matched: from here errors are honest, never unfiltered. */
+    orig = filp_open(source, O_RDONLY, 0);
+    kfree(source);
+    if (IS_ERR(orig)) {
+        *ret = PTR_ERR(orig);
+        goto out_free;
+    }
+    snap->buf = kvmalloc(cap, GFP_KERNEL);
+    if (!snap->buf) {
+        filp_close(orig, NULL);
+        *ret = -ENOMEM;
+        goto out_free;
+    }
+    for (;;) {
+        loff_t pos = len;
+        ssize_t n;
+
+        if (len == cap) {
+            char *bigger;
+
+            if (cap >= SUSFS_PROC_MOUNTS_CAP) {
+                filp_close(orig, NULL);
+                *ret = -EFBIG;
+                goto out_free;
+            }
+            cap = min(cap * 2, (size_t)SUSFS_PROC_MOUNTS_CAP);
+            bigger = kvrealloc(snap->buf, cap, GFP_KERNEL);
+            if (!bigger) {
+                filp_close(orig, NULL);
+                *ret = -ENOMEM;
+                goto out_free;
+            }
+            snap->buf = bigger;
+        }
+        n = kernel_read(orig, snap->buf + len, cap - len, &pos);
+        if (n < 0) {
+            filp_close(orig, NULL);
+            *ret = n;
+            goto out_free;
+        }
+        if (!n)
+            break;
+        len += n;
+    }
+    filp_close(orig, NULL);
+    snap->len = susfs_filter_mounts_buf(snap->buf, len, kind == 2, rules, nrules);
+    kvfree(rules);
+
+    fd = get_unused_fd_flags(flags & O_CLOEXEC);
+    if (fd < 0) {
+        *ret = fd;
+        kvfree(snap->buf);
+        kfree(snap);
+        return true;
+    }
+    file = anon_inode_getfile(kind == 2 ? "[susfs_mountinfo]" : "[susfs_mounts]", &susfs_mounts_fops, snap,
+                              O_RDONLY | (flags & O_CLOEXEC));
+    if (IS_ERR(file)) {
+        put_unused_fd(fd);
+        *ret = PTR_ERR(file);
+        kvfree(snap->buf);
+        kfree(snap);
+        return true;
+    }
+    fd_install(fd, file);
+    *ret = fd;
+    return true;
+
+out_free:
+    kvfree(rules);
+    if (snap) {
+        kvfree(snap->buf);
+        kfree(snap);
+    }
+    return true;
+}
+
 /* openat(dirfd, pathname, flags, mode) */
 long __nocfi ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs)
 {
     long ret;
 
+    if (susfs_try_proc_mounts_filter((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                     (int)PT_REGS_PARM3(regs), &ret))
+        return ret;
     if (susfs_try_open_redirect((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
                                 (int)PT_REGS_PARM3(regs), (umode_t)PT_REGS_SYSCALL_PARM4(regs), &ret))
         return ret;
@@ -1105,6 +1733,12 @@ long __nocfi ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs)
     } how;
     long ret;
 
+    if (PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
+        !copy_from_user(&how, (void __user *)PT_REGS_PARM3(regs), sizeof(how)) && how.flags <= INT_MAX &&
+        how.mode <= 07777 &&
+        susfs_try_proc_mounts_filter((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                     (int)how.flags, &ret))
+        return ret;
     if (PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
         !copy_from_user(&how, (void __user *)PT_REGS_PARM3(regs), sizeof(how)) && !how.resolve &&
         how.flags <= INT_MAX && how.mode <= 07777 &&
@@ -1151,21 +1785,37 @@ static int susfs_add_redirect_rule(const char *source, const char *target)
 static int susfs_add_rule(struct list_head *rules, unsigned int *count, const char *path)
 {
     struct susfs_rule *rule;
+    struct susfs_rule identity = { 0 };
     size_t len = strlen(path);
 
     if (len == 0 || len >= SUSFS_MAX_PATH || path[0] != '/')
         return -EINVAL;
 
+    /* Capture identity outside the spinlock (kern_path sleeps). Only
+     * sus_path/sus_mount rules need it; capturing for kstat rules too
+     * is harmless and keeps one code path. Re-registering an existing
+     * rule refreshes its identity, e.g. after the target was replaced
+     * or created after the first registration. */
+    susfs_capture_identity(path, &identity);
+
     spin_lock(&susfs_rules_lock);
-    if (*count >= SUSFS_MAX_RULES) {
-        spin_unlock(&susfs_rules_lock);
-        return -ENOSPC;
-    }
     list_for_each_entry (rule, rules, list) {
         if (!strcmp(rule->path, path)) {
+            if (identity.has_id || identity.has_covered) {
+                rule->dev = identity.dev;
+                rule->ino = identity.ino;
+                rule->covered_dev = identity.covered_dev;
+                rule->covered_ino = identity.covered_ino;
+                rule->has_id = identity.has_id;
+                rule->has_covered = identity.has_covered;
+            }
             spin_unlock(&susfs_rules_lock);
             return 0;
         }
+    }
+    if (*count >= SUSFS_MAX_RULES) {
+        spin_unlock(&susfs_rules_lock);
+        return -ENOSPC;
     }
     rule = kzalloc(sizeof(*rule), GFP_ATOMIC);
     if (!rule) {
@@ -1173,6 +1823,12 @@ static int susfs_add_rule(struct list_head *rules, unsigned int *count, const ch
         return -ENOMEM;
     }
     memcpy(rule->path, path, len + 1);
+    rule->dev = identity.dev;
+    rule->ino = identity.ino;
+    rule->covered_dev = identity.covered_dev;
+    rule->covered_ino = identity.covered_ino;
+    rule->has_id = identity.has_id;
+    rule->has_covered = identity.has_covered;
     list_add_tail(&rule->list, rules);
     (*count)++;
     spin_unlock(&susfs_rules_lock);
