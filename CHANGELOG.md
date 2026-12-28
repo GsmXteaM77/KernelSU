@@ -2,6 +2,28 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+<a id="samsung-v2.14"></a>
+
+## [samsung-v2.14](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.14) — 2026-12-28
+
+### Ditambahkan
+
+- **Smart Module Banner** (PR [#16](https://github.com/GsmXteaM77/KernelSU/pull/16)): setiap modul terpasang mendapat banner otomatis di kartu modul pada UI Material dan Miuix. Warna gradasi dan pola dibuat deterministik dari id modul, lengkap dengan kategori otomatis (sistem, keamanan, identitas, tampilan, audio, kamera, performa, jaringan, generik) dan chip status AKTIF/NONAKTIF/AKAN DIHAPUS/UPDATE/META/WEBUI. Modul nonaktif atau akan dihapus tampil redup.
+- **Mode dan gaya banner** di Pengaturan: mode Besar/Kompak/Mati dan gaya Otomatis/Cyber/Minimal/Glass, berubah langsung tanpa restart.
+- **Banner bawaan modul** diprioritaskan di atas banner otomatis dengan urutan `banner.webp` > `banner.png` > `banner.jpg/jpeg` > `banner.svg` di folder modul. Bitmap maksimal 8 MB; SVG maksimal 2 MB digambar dengan renderer aman tanpa script/referensi eksternal. Banner rusak atau terlalu besar otomatis kembali ke banner buatan. Gambar di-decode di latar dengan sampling dan cache terbatas agar daftar modul tetap ringan.
+- **Signing PR stabil untuk repo sendiri**: build Manager PR dari branch repo ini memakai kunci rilis yang sama, sehingga APK uji berikutnya bisa install menimpa tanpa root ulang selama root aktif. PR dari fork tetap memakai kunci sementara.
+
+### Diuji
+
+- CI hijau pada PR #16, termasuk Build Manager, Clippy, dan Rustfmt.
+- Uji perangkat Samsung Galaxy Tab A9 4G SM-X115: banner muncul di semua modul, mode Besar/Kompak/Mati bekerja, gaya Minimal dan Glass jelas berbeda, banner SVG contoh terbaca otomatis, tidak ada teks/tombol tumpang tindih, scroll lancar, UI Material dan Miuix keduanya normal.
+
+### Catatan
+
+- Theme Engine tidak termasuk rilis ini.
+- Kategori banner berbasis kata kunci nama/deskripsi modul, jadi sesekali bisa salah klasifikasi.
+- SVG dengan script, CSS style, gambar tertanam, atau referensi eksternal tidak digambar dan kembali ke banner otomatis.
+
 <a id="samsung-v2.13"></a>
 
 ## [samsung-v2.13](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13) — 2026-12-28

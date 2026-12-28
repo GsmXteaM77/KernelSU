@@ -4,7 +4,7 @@ Port **KernelSU** terbaru dari [tiann/KernelSU](https://github.com/tiann/KernelS
 
 ## ⬇️ Rilis terbaru
 
-**[KernelSU GsmXteaM samsung-v2.13](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13)**
+**[KernelSU GsmXteaM samsung-v2.14](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.14)**
 
 Satu paket universal berisi:
 
@@ -14,6 +14,13 @@ Satu paket universal berisi:
 - **9 varian LKM**, dari android12-5.10 sampai android17-6.18
 
 `libksud.so` memilih LKM yang sesuai KMI perangkat secara otomatis.
+
+## 🎨 Smart Module Banner
+
+Setiap modul terpasang mendapat banner otomatis dengan warna/pola khas dari id modul, kategori otomatis, dan chip status, di UI Material maupun Miuix.
+
+- Mode **Besar/Kompak/Mati** dan gaya **Otomatis/Cyber/Minimal/Glass** di Pengaturan.
+- Modul bisa menyediakan banner sendiri: `banner.webp`, `banner.png`, `banner.jpg`, atau `banner.svg` di folder modul; banner bawaan diprioritaskan di atas banner otomatis.
 
 ## ✨ Fitur SusFS
 
@@ -28,7 +35,7 @@ Semua fitur baru **default OFF** dan hanya berlaku untuk aplikasi non-root. Root
 
 ### Bootloader terkunci — late-load via DirtyFrag
 
-1. Install Manager dari [rilis terbaru](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.13).
+1. Install Manager dari [rilis terbaru](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.14).
 2. Install [DirtyFrag](https://github.com/mitschud/DirtyFrag), lalu pilih Manager ini di kartu **SU Manager**.
 3. Tekan **Run exploit**.
 
@@ -47,7 +54,7 @@ Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash has
 - Kernel 6.12
 - KMI `android16-6.12`
 - DirtyFrag late-load
-- Soft reboot dan SusFS terverifikasi
+- Soft reboot, SusFS, dan Smart Module Banner terverifikasi
 
 ## ⚠️ Catatan
 
@@ -58,7 +65,7 @@ Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash has
 
 ## 📝 Changelog
 
-Riwayat perubahan lengkap tersedia di **[CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.13)**.
+Riwayat perubahan lengkap tersedia di **[CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.14)**.
 
 ## 🙏 Kredit
 
