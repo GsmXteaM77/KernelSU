@@ -358,7 +358,17 @@ class SettingsViewModel(
             val status = repo.setSusfsEnabled(enabled)
             if (status == 0) {
                 repo.execKsudFeatureSave()
-                _uiState.update { it.copy(isSusfsEnabled = enabled) }
+                // Sub-toggle states live in the kernel; re-read them so the
+                // UI never shows stale OFF while the kernel still has them on.
+                val spoofStates = repo.getSusfsSpoofStates()
+                _uiState.update {
+                    it.copy(
+                        isSusfsEnabled = enabled,
+                        isSusfsSpoofUnameEnabled = spoofStates["spoof_uname"] == true,
+                        isSusfsSpoofCmdlineEnabled = spoofStates["spoof_cmdline"] == true,
+                        isSusfsAvcSpoofEnabled = spoofStates["avc_spoof"] == true,
+                    )
+                }
             } else {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(ksuApp, ksuApp.getString(R.string.settings_susfs_failed, status),

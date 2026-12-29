@@ -18,6 +18,7 @@ import me.weishu.kernelsu.ui.util.getFeaturePersistValue
 import me.weishu.kernelsu.ui.util.getFeatureStatus
 import me.weishu.kernelsu.ui.util.getFeatureValue
 import me.weishu.kernelsu.ui.util.getRootShell
+import me.weishu.kernelsu.ui.util.withNewRootShell
 import java.security.SecureRandom
 
 private const val SETTINGS_PREFS = "settings"
@@ -221,8 +222,19 @@ class SettingsRepositoryImpl : SettingsRepository {
 
     // SusFS sub-toggles (PR #20): kernel proc nodes, root-only.
     // Node names double as the write keys: spoof_uname / spoof_cmdline / avc_spoof.
+    // The shared root shell is created once at app start; if root was not
+    // ready then it silently falls back to a plain sh, and every proc read
+    // comes back empty (toggles stuck OFF) and writes fail. Retry once with
+    // a fresh root shell whenever the status line is missing.
+    private fun readSusfsSpoofStatus(): String {
+        val cmd = "cat /proc/susfs_spoof_uname 2>/dev/null"
+        val out = ShellUtils.fastCmd(getRootShell(), cmd)
+        if ("spoof_uname=" in out) return out
+        return withNewRootShell { ShellUtils.fastCmd(this, cmd) }
+    }
+
     override fun getSusfsSpoofStates(): Map<String, Boolean> {
-        val out = ShellUtils.fastCmd(getRootShell(), "cat /proc/susfs_spoof_uname 2>/dev/null")
+        val out = readSusfsSpoofStatus()
         return listOf("spoof_uname", "spoof_cmdline", "avc_spoof").associateWith { key ->
             Regex("$key=(\\d+)").find(out)?.groupValues?.get(1) == "1"
         }
@@ -231,7 +243,12 @@ class SettingsRepositoryImpl : SettingsRepository {
     override fun setSusfsSpoofEnabled(key: String, enabled: Boolean): Boolean {
         if (key !in listOf("spoof_uname", "spoof_cmdline", "avc_spoof")) return false
         val value = if (enabled) 1 else 0
-        return ShellUtils.fastCmdResult(getRootShell(), "echo $key=$value > /proc/susfs_$key")
+        val cmd = "echo $key=$value > /proc/susfs_$key"
+        if (!ShellUtils.fastCmdResult(getRootShell(), cmd)) {
+            withNewRootShell { ShellUtils.fastCmdResult(this, cmd) }
+        }
+        // Only report success when the kernel state actually matches.
+        return getSusfsSpoofStates()[key] == enabled
     }
 
     override suspend fun getSulogStatus(): String = getFeatureStatus("sulog")
