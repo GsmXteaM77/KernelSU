@@ -124,7 +124,7 @@ Batch B (sus_path + sus_mount):
 - kernel/feature/selinux_hide.c (dispatch inode_setxattr)
 - kernel/hook/lsm_hook.c hanya bila registry perlu diperluas
 
-Batch C (kstat, open_redirect):
+Batch C (kstat, open_redirect, spoof uname/cmdline, avc_spoof):
 - kernel/feature/susfs/*.c tambahan, userspace/ksud bila supercall dipilih
 - manager/ hanya bila toggle UI ditambah
 
@@ -272,9 +272,18 @@ dan perubahan di sana wajib batch tersendiri.
   + sus_kstat tetap lolos. open_redirect dengan ini terverifikasi di
   perangkat (Final Fix untuk fitur ini).
 
+## Batch C — spoof uname/cmdline (DITUNDA, dikeluarkan dari rilis final)
+- Fitur ini ditunda atas keputusan pengguna sebelum uji perangkat dan
+  tidak terverifikasi. Kode implementasinya dikeluarkan dari branch
+  rilis final samsung-v2.13 agar rilis hanya memuat fitur yang sudah
+  terverifikasi di perangkat; avc_spoof juga ditunda dan tidak ada
+  dalam rilis ini.
+
 ## Verifikasi sisa Batch B — hybrid_mount, dentry alias, dmesg (2026-12-28, terverifikasi pada verify2)
-- Paket verifikasi ini memakai build test4
-  (commit 0e2e7d9b, Manager PR 32863).
+- Spoof uname/cmdline DITUNDA atas keputusan pengguna; tidak diuji dan
+  tidak diumumkan. Paket verifikasi ini sengaja memakai build test4
+  (commit 0e2e7d9b, Manager PR 32863) yang tidak memuat spoof, agar
+  bersih dari fitur tertunda.
 - hybrid_mount tidak ada di repo ini: itu metamodule eksternal
   (ksud hanya mengelola metamodule generik, symlink
   /data/adb/metamodule). Kode SusFS tidak menyaring /proc/mounts atau
@@ -319,6 +328,8 @@ dan perubahan di sana wajib batch tersendiri.
   mengembalikan snapshot anon-inode tersaring dari baris sus_mount.
   Root dan keadaan OFF identik asli, tanpa patch teks kernel.
   /proc/self/mountstats belum disaring.
+- Spoof uname/cmdline tetap DITUNDA, tidak diuji/diaktifkan pada
+  verify2 (status spoof=0 sepanjang laporan).
 - Gerbang verify2 lolos 2026-12-28 di SM-X115 (DirtyFrag late-load,
   Manager PR 32868), commit branch `susfs` c58f51c8, CI Build
   Manager run 52149985224 hijau: PASS=37 FAIL=0 SKIP=3. Tiga SKIP
@@ -345,4 +356,4 @@ dan perubahan di sana wajib batch tersendiri.
   aturan sus_path kedua nama hilang dari listing dan akses aplikasi
   ditolak; root tetap bisa membaca lewat hardlink; cleanup bersih.
 - Rilis final samsung-v2.13 disiapkan dari hasil terverifikasi di
-  atas.
+  atas; spoof uname/cmdline dan avc_spoof ditunda dan tidak termasuk.
