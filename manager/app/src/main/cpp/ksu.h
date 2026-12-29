@@ -58,6 +58,11 @@ int set_susfs_enabled(bool enabled);
 
 bool is_susfs_enabled();
 
+// SusFS spoof sub-toggles (same feature ioctl path as SusFS itself)
+int set_susfs_spoof_enabled(int which, bool enabled);
+
+bool is_susfs_spoof_enabled(int which);
+
 bool get_allow_list(struct ksu_new_get_allow_list_cmd *);
 
 int get_uid_policy_snapshot(struct ksu_get_uid_policy_snapshot_cmd *cmd);

@@ -378,6 +378,18 @@ Java_me_weishu_kernelsu_Natives_setSusfsEnabled(JNIEnv *env, jobject thiz, jbool
 }
 
 extern "C"
+JNIEXPORT jboolean JNICALL
+Java_me_weishu_kernelsu_Natives_isSusfsSpoofEnabled(JNIEnv *env, jobject thiz, jint which) {
+    return is_susfs_spoof_enabled(which);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_me_weishu_kernelsu_Natives_setSusfsSpoofEnabled(JNIEnv *env, jobject thiz, jint which, jboolean enabled) {
+    return set_susfs_spoof_enabled(which, enabled);
+}
+
+extern "C"
 JNIEXPORT jstring JNICALL
 Java_me_weishu_kernelsu_Natives_getUserName(JNIEnv *env, jobject thiz, jint uid) {
     struct passwd *pw = getpwuid((uid_t) uid);

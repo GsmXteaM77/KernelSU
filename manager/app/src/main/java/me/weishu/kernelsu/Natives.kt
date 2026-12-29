@@ -103,6 +103,13 @@ object Natives {
     external fun setSusfsEnabled(enabled: Boolean): Int
 
     /**
+     * SusFS spoof sub-toggles via the same feature ioctl as SusFS.
+     * which: 0 = spoof_uname, 1 = spoof_cmdline, 2 = avc_spoof.
+     */
+    external fun isSusfsSpoofEnabled(which: Int): Boolean
+    external fun setSusfsSpoofEnabled(which: Int, enabled: Boolean): Int
+
+    /**
      * Get the user name for the uid.
      */
     external fun getUserName(uid: Int): String?

@@ -17,8 +17,6 @@ import me.weishu.kernelsu.ui.util.execKsud
 import me.weishu.kernelsu.ui.util.getFeaturePersistValue
 import me.weishu.kernelsu.ui.util.getFeatureStatus
 import me.weishu.kernelsu.ui.util.getFeatureValue
-import me.weishu.kernelsu.ui.util.getRootShell
-import me.weishu.kernelsu.ui.util.withNewRootShell
 import java.security.SecureRandom
 
 private const val SETTINGS_PREFS = "settings"
@@ -220,35 +218,29 @@ class SettingsRepositoryImpl : SettingsRepository {
 
     override fun setSusfsEnabled(enabled: Boolean): Int = Natives.setSusfsEnabled(enabled)
 
-    // SusFS sub-toggles (PR #20): kernel proc nodes, root-only.
-    // Node names double as the write keys: spoof_uname / spoof_cmdline / avc_spoof.
-    // The shared root shell is created once at app start; if root was not
-    // ready then it silently falls back to a plain sh, and every proc read
-    // comes back empty (toggles stuck OFF) and writes fail. Retry once with
-    // a fresh root shell whenever the status line is missing.
-    private fun readSusfsSpoofStatus(): String {
-        val cmd = "cat /proc/susfs_spoof_uname 2>/dev/null"
-        val out = ShellUtils.fastCmd(getRootShell(), cmd)
-        if ("spoof_uname=" in out) return out
-        return withNewRootShell { ShellUtils.fastCmd(this, cmd) }
+    // SusFS sub-toggles (PR #20): same supercall feature ioctl as the
+    // main SusFS toggle (Natives), NOT a root shell. The PR Manager
+    // (me.weishu.kernelsu.pr) has no superuser grant of its own, so a
+    // shell silently runs unprivileged and every /proc/susfs_* access
+    // fails; the ioctl path is authorized by manager identity instead.
+    // which: 0 = spoof_uname, 1 = spoof_cmdline, 2 = avc_spoof.
+    private fun susfsSpoofWhich(key: String): Int? = when (key) {
+        "spoof_uname" -> 0
+        "spoof_cmdline" -> 1
+        "avc_spoof" -> 2
+        else -> null
     }
 
-    override fun getSusfsSpoofStates(): Map<String, Boolean> {
-        val out = readSusfsSpoofStatus()
-        return listOf("spoof_uname", "spoof_cmdline", "avc_spoof").associateWith { key ->
-            Regex("$key=(\\d+)").find(out)?.groupValues?.get(1) == "1"
+    override fun getSusfsSpoofStates(): Map<String, Boolean> =
+        listOf("spoof_uname", "spoof_cmdline", "avc_spoof").associateWith { key ->
+            Natives.isSusfsSpoofEnabled(susfsSpoofWhich(key)!!)
         }
-    }
 
     override fun setSusfsSpoofEnabled(key: String, enabled: Boolean): Boolean {
-        if (key !in listOf("spoof_uname", "spoof_cmdline", "avc_spoof")) return false
-        val value = if (enabled) 1 else 0
-        val cmd = "echo $key=$value > /proc/susfs_$key"
-        if (!ShellUtils.fastCmdResult(getRootShell(), cmd)) {
-            withNewRootShell { ShellUtils.fastCmdResult(this, cmd) }
-        }
+        val which = susfsSpoofWhich(key) ?: return false
+        if (Natives.setSusfsSpoofEnabled(which, enabled) != 0) return false
         // Only report success when the kernel state actually matches.
-        return getSusfsSpoofStates()[key] == enabled
+        return Natives.isSusfsSpoofEnabled(which) == enabled
     }
 
     override suspend fun getSulogStatus(): String = getFeatureStatus("sulog")

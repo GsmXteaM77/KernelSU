@@ -83,6 +83,7 @@
 #include <linux/static_key.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/utsname.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 
@@ -2175,6 +2176,88 @@ static const struct ksu_feature_handler susfs_handler = {
     .set_handler = susfs_feature_set,
 };
 
+/* Sub-toggles as first-class features so the Manager can drive them
+ * through the same supercall ioctl as the main SusFS toggle. The
+ * /proc/susfs_* nodes stay for manual/root use and share the same
+ * state variables, so both paths always agree. */
+static int susfs_spoof_uname_feature_get(u64 *value)
+{
+    *value = susfs_spoof_uname_enabled ? 1 : 0;
+    return 0;
+}
+
+static int susfs_spoof_uname_feature_set(u64 value)
+{
+    susfs_spoof_uname_enabled = value != 0;
+    if (susfs_spoof_uname_enabled) {
+        spin_lock(&susfs_rules_lock);
+        if (!susfs_spoof_release[0]) {
+            /* No release configured via /proc yet: derive a generic
+             * GKI-style release from the real one by dropping the
+             * build suffix ("...-abXXXX-4k" -> "...-perf"), so the
+             * toggle alone already hides the device build id. */
+            const char *real = init_uts_ns.name.release;
+            const char *ab = strstr(real, "-ab");
+            size_t len = ab ? (size_t)(ab - real) : strlen(real);
+
+            if (len + 6 < SUSFS_UTS_FIELD) {
+                memcpy(susfs_spoof_release, real, len);
+                memcpy(susfs_spoof_release + len, "-perf", 6);
+            }
+        }
+        spin_unlock(&susfs_rules_lock);
+    }
+    pr_info("susfs: spoof_uname sub-toggle %d\n", susfs_spoof_uname_enabled);
+    return 0;
+}
+
+static int susfs_spoof_cmdline_feature_get(u64 *value)
+{
+    *value = susfs_spoof_cmdline_enabled ? 1 : 0;
+    return 0;
+}
+
+static int susfs_spoof_cmdline_feature_set(u64 value)
+{
+    susfs_spoof_cmdline_enabled = value != 0;
+    pr_info("susfs: spoof_cmdline sub-toggle %d\n", susfs_spoof_cmdline_enabled);
+    return 0;
+}
+
+static int susfs_avc_spoof_feature_get(u64 *value)
+{
+    *value = susfs_avc_spoof_enabled ? 1 : 0;
+    return 0;
+}
+
+static int susfs_avc_spoof_feature_set(u64 value)
+{
+    susfs_avc_spoof_enabled = value != 0;
+    pr_info("susfs: avc_spoof sub-toggle %d\n", susfs_avc_spoof_enabled);
+    return 0;
+}
+
+static const struct ksu_feature_handler susfs_spoof_uname_handler = {
+    .feature_id = KSU_FEATURE_SUSFS_SPOOF_UNAME,
+    .name = "susfs_spoof_uname",
+    .get_handler = susfs_spoof_uname_feature_get,
+    .set_handler = susfs_spoof_uname_feature_set,
+};
+
+static const struct ksu_feature_handler susfs_spoof_cmdline_handler = {
+    .feature_id = KSU_FEATURE_SUSFS_SPOOF_CMDLINE,
+    .name = "susfs_spoof_cmdline",
+    .get_handler = susfs_spoof_cmdline_feature_get,
+    .set_handler = susfs_spoof_cmdline_feature_set,
+};
+
+static const struct ksu_feature_handler susfs_avc_spoof_handler = {
+    .feature_id = KSU_FEATURE_SUSFS_AVC_SPOOF,
+    .name = "susfs_avc_spoof",
+    .get_handler = susfs_avc_spoof_feature_get,
+    .set_handler = susfs_avc_spoof_feature_set,
+};
+
 void __init ksu_susfs_init(void)
 {
     int ret;
@@ -2183,6 +2266,9 @@ void __init ksu_susfs_init(void)
         pr_err("Failed to register susfs feature handler\n");
         return;
     }
+    ksu_register_feature_handler(&susfs_spoof_uname_handler);
+    ksu_register_feature_handler(&susfs_spoof_cmdline_handler);
+    ksu_register_feature_handler(&susfs_avc_spoof_handler);
 
     ret = ksu_lsm_hook(&susfs_inode_permission_hook);
     if (ret) {
@@ -2245,5 +2331,8 @@ void __exit ksu_susfs_exit(void)
         }
     }
     spin_unlock(&susfs_rules_lock);
+    ksu_unregister_feature_handler(KSU_FEATURE_SUSFS_AVC_SPOOF);
+    ksu_unregister_feature_handler(KSU_FEATURE_SUSFS_SPOOF_CMDLINE);
+    ksu_unregister_feature_handler(KSU_FEATURE_SUSFS_SPOOF_UNAME);
     ksu_unregister_feature_handler(KSU_FEATURE_SUSFS);
 }
