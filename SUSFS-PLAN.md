@@ -357,3 +357,34 @@ dan perubahan di sana wajib batch tersendiri.
   ditolak; root tetap bisa membaca lewat hardlink; cleanup bersih.
 - Rilis final samsung-v2.13 disiapkan dari hasil terverifikasi di
   atas; spoof uname/cmdline dan avc_spoof ditunda dan tidak termasuk.
+
+## Batch C lanjutan — spoof uname/cmdline + avc_spoof (2026-12-30, implementasi, belum teruji perangkat)
+- Pekerjaan tertunda sejak samsung-v2.13 dilanjutkan atas keputusan
+  pengguna. Desain mengikuti pola Batch B/C yang sudah terverifikasi:
+  sub-toggle sendiri default OFF, hanya saat SusFS utama ON, hanya
+  uid >= 10000, root melihat nilai asli, tanpa patch teks kernel.
+- spoof_uname: handler uname(2) di dispatcher syscall menulis ulang
+  release/version di buffer pengguna sesudah syscall asli; nilai
+  dikonfigurasi root via /proc/susfs_spoof_uname (`release=`,
+  `version=`, kosong = tidak diubah). /proc/version untuk aplikasi
+  mengikuti release spoof lewat snapshot anon-inode.
+- spoof_cmdline: open /proc/cmdline dan /proc/bootconfig oleh
+  aplikasi mengembalikan snapshot dengan token verified-boot
+  dinormalisasi (verifiedbootstate=green,
+  vbmeta.device_state=locked, warranty_bit=0, termasuk bentuk
+  bootconfig). Sub-toggle via /proc/susfs_spoof_cmdline.
+- avc_spoof: upstream menulis ulang tcontext `su` di dalam
+  avc_audit() saat log AVC dibuat; itu butuh patch kernel permanen
+  dan di model LKM berarti patch teks kernel, dilarang aturan
+  RKP/PXN. Subset layak yang diimplementasikan: open /proc/kmsg dan
+  /dev/kmsg oleh aplikasi mengembalikan snapshot non-blocking
+  backlog ring buffer dengan konteks root (su/magisk) di baris AVC
+  disamarkan menjadi konteks shell. Ditambah pre-denial
+  inode_permission yang sudah ada, probe aplikasi ke path tersembunyi
+  tidak menghasilkan AVC sama sekali. Batas: baris AVC yang sudah
+  dikonsumsi logd/audit netlink tidak ditulis ulang; aplikasi yang
+  tidak punya izin baca kmsg tetap tidak bisa membacanya.
+  Sub-toggle via /proc/susfs_avc_spoof.
+- Status: implementasi di branch susfs-batch-c-spoof, menunggu CI
+  dan uji perangkat SM-X115; belum diklaim terverifikasi dan belum
+  masuk rilis mana pun.
