@@ -122,7 +122,7 @@ void ksu_mark_running_process(void)
          * restores the standard mark set. */
         ksu_mark_task(t, ksu_root_process || is_zygote_process || is_shell || is_init || ksu_is_allow_uid(uid) ||
                              (ksu_susfs_enabled() && uid >= 10000));
-        ksu_put_cred(cred);
+        put_cred(cred);
     }
     read_unlock(&tasklist_lock);
     ksu_tp_marker_unlock(&flags);
