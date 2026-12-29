@@ -71,6 +71,7 @@ class SettingsViewModel(
             val isSelinuxHideEnabled = repo.isSelinuxHideEnabled()
             val susfsStatus = repo.getSusfsStatus()
             val isSusfsEnabled = repo.isSusfsEnabled()
+            val susfsSpoofStates = repo.getSusfsSpoofStates()
             val sulogStatus = repo.getSulogStatus()
             val isSulogEnabled = if (sulogStatus == "forced") {
                 repo.getSulogValue() == 1L
@@ -130,6 +131,9 @@ class SettingsViewModel(
                     isSelinuxHideEnabled = isSelinuxHideEnabled,
                     susfsStatus = susfsStatus,
                     isSusfsEnabled = isSusfsEnabled,
+                    isSusfsSpoofUnameEnabled = susfsSpoofStates["spoof_uname"] == true,
+                    isSusfsSpoofCmdlineEnabled = susfsSpoofStates["spoof_cmdline"] == true,
+                    isSusfsAvcSpoofEnabled = susfsSpoofStates["avc_spoof"] == true,
                     sulogStatus = sulogStatus,
                     isSulogEnabled = isSulogEnabled,
                     isDefaultUmountModules = isDefaultUmountModules,
@@ -358,6 +362,26 @@ class SettingsViewModel(
             } else {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(ksuApp, ksuApp.getString(R.string.settings_susfs_failed, status),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    fun setSusfsSpoofEnabled(key: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (repo.setSusfsSpoofEnabled(key, enabled)) {
+                _uiState.update {
+                    when (key) {
+                        "spoof_uname" -> it.copy(isSusfsSpoofUnameEnabled = enabled)
+                        "spoof_cmdline" -> it.copy(isSusfsSpoofCmdlineEnabled = enabled)
+                        "avc_spoof" -> it.copy(isSusfsAvcSpoofEnabled = enabled)
+                        else -> it
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(ksuApp, ksuApp.getString(R.string.settings_susfs_failed, -1),
                         Toast.LENGTH_LONG).show()
                 }
             }

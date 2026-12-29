@@ -224,6 +224,12 @@
     <string name="settings_susfs">SusFS</string>
     <string name="settings_susfs_summary">Sembunyikan path dan mount root dari aplikasi (sus_path / sus_mount)</string>
     <string name="settings_susfs_failed">Kesalahan: %d</string>
+    <string name="settings_susfs_spoof_uname">Spoof uname</string>
+    <string name="settings_susfs_spoof_uname_summary">Tampilkan release kernel hasil spoof ke aplikasi</string>
+    <string name="settings_susfs_spoof_cmdline">Spoof cmdline</string>
+    <string name="settings_susfs_spoof_cmdline_summary">Normalisasi /proc/cmdline dan bootconfig untuk aplikasi</string>
+    <string name="settings_susfs_avc_spoof">AVC spoof</string>
+    <string name="settings_susfs_avc_spoof_summary">Samarkan konteks root pada baris AVC yang dibaca aplikasi</string>
     <string name="settings_sulog">SU log</string>
     <string name="settings_sulog_summary">Rekam peristiwa terkait root ke dalam berkas sulog KernelSU</string>
     <string name="feature_status_unsupported_summary">Kernel tidak mendukung fitur ini</string>

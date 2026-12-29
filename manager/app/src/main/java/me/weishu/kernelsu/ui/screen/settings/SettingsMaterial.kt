@@ -277,6 +277,36 @@ fun SettingPagerMaterial(
                             )
                         },
                         {
+                            SegmentedSwitchItem(
+                                icon = Icons.Filled.VisibilityOff,
+                                title = stringResource(id = R.string.settings_susfs_spoof_uname),
+                                summary = stringResource(id = R.string.settings_susfs_spoof_uname_summary),
+                                enabled = uiState.susfsStatus == "supported" && uiState.isSusfsEnabled,
+                                checked = uiState.isSusfsSpoofUnameEnabled,
+                                onCheckedChange = { actions.onSetSusfsSpoofEnabled("spoof_uname", it) }
+                            )
+                        },
+                        {
+                            SegmentedSwitchItem(
+                                icon = Icons.Filled.VisibilityOff,
+                                title = stringResource(id = R.string.settings_susfs_spoof_cmdline),
+                                summary = stringResource(id = R.string.settings_susfs_spoof_cmdline_summary),
+                                enabled = uiState.susfsStatus == "supported" && uiState.isSusfsEnabled,
+                                checked = uiState.isSusfsSpoofCmdlineEnabled,
+                                onCheckedChange = { actions.onSetSusfsSpoofEnabled("spoof_cmdline", it) }
+                            )
+                        },
+                        {
+                            SegmentedSwitchItem(
+                                icon = Icons.Filled.VisibilityOff,
+                                title = stringResource(id = R.string.settings_susfs_avc_spoof),
+                                summary = stringResource(id = R.string.settings_susfs_avc_spoof_summary),
+                                enabled = uiState.susfsStatus == "supported" && uiState.isSusfsEnabled,
+                                checked = uiState.isSusfsAvcSpoofEnabled,
+                                onCheckedChange = { actions.onSetSusfsSpoofEnabled("avc_spoof", it) }
+                            )
+                        },
+                        {
                             val sulogSummary = when (uiState.sulogStatus) {
                                 "unsupported" -> stringResource(id = R.string.feature_status_unsupported_summary)
                                 "managed" -> stringResource(id = R.string.feature_status_managed_summary)

@@ -44,6 +44,9 @@ data class SettingsUiState(
     // SusFS
     val susfsStatus: String = "",
     val isSusfsEnabled: Boolean = false,
+    val isSusfsSpoofUnameEnabled: Boolean = false,
+    val isSusfsSpoofCmdlineEnabled: Boolean = false,
+    val isSusfsAvcSpoofEnabled: Boolean = false,
 
     // SU Log
     val sulogStatus: String = "",
@@ -83,6 +86,7 @@ data class SettingsScreenActions(
     val onSetKernelUmountEnabled: (Boolean) -> Unit,
     val onSetSelinuxHideEnabled: (Boolean) -> Unit,
     val onSetSusfsEnabled: (Boolean) -> Unit,
+    val onSetSusfsSpoofEnabled: (String, Boolean) -> Unit,
     val onSetSulogEnabled: (Boolean) -> Unit,
     val onSetAdbRootEnabled: (Boolean) -> Unit,
     val onSetShellSuAdbOnlyEnabled: (Boolean) -> Unit,

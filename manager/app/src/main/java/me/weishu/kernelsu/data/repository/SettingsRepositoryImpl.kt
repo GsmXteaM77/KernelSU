@@ -17,6 +17,7 @@ import me.weishu.kernelsu.ui.util.execKsud
 import me.weishu.kernelsu.ui.util.getFeaturePersistValue
 import me.weishu.kernelsu.ui.util.getFeatureStatus
 import me.weishu.kernelsu.ui.util.getFeatureValue
+import me.weishu.kernelsu.ui.util.getRootShell
 import java.security.SecureRandom
 
 private const val SETTINGS_PREFS = "settings"
@@ -217,6 +218,21 @@ class SettingsRepositoryImpl : SettingsRepository {
     override fun isSusfsEnabled(): Boolean = Natives.isSusfsEnabled()
 
     override fun setSusfsEnabled(enabled: Boolean): Int = Natives.setSusfsEnabled(enabled)
+
+    // SusFS sub-toggles (PR #20): kernel proc nodes, root-only.
+    // Node names double as the write keys: spoof_uname / spoof_cmdline / avc_spoof.
+    override fun getSusfsSpoofStates(): Map<String, Boolean> {
+        val out = ShellUtils.fastCmd(getRootShell(), "cat /proc/susfs_spoof_uname 2>/dev/null")
+        return listOf("spoof_uname", "spoof_cmdline", "avc_spoof").associateWith { key ->
+            Regex("$key=(\\d+)").find(out)?.groupValues?.get(1) == "1"
+        }
+    }
+
+    override fun setSusfsSpoofEnabled(key: String, enabled: Boolean): Boolean {
+        if (key !in listOf("spoof_uname", "spoof_cmdline", "avc_spoof")) return false
+        val value = if (enabled) 1 else 0
+        return ShellUtils.fastCmdResult(getRootShell(), "echo $key=$value > /proc/susfs_$key")
+    }
 
     override suspend fun getSulogStatus(): String = getFeatureStatus("sulog")
 

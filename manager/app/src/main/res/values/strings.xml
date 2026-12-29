@@ -229,6 +229,12 @@
     <string name="settings_susfs">SusFS</string>
     <string name="settings_susfs_summary">Hide root paths and mounts from applications (sus_path / sus_mount)</string>
     <string name="settings_susfs_failed">Error: %d</string>
+    <string name="settings_susfs_spoof_uname">Spoof uname</string>
+    <string name="settings_susfs_spoof_uname_summary">Show a spoofed kernel release to applications</string>
+    <string name="settings_susfs_spoof_cmdline">Spoof cmdline</string>
+    <string name="settings_susfs_spoof_cmdline_summary">Normalize /proc/cmdline and bootconfig for applications</string>
+    <string name="settings_susfs_avc_spoof">AVC spoof</string>
+    <string name="settings_susfs_avc_spoof_summary">Mask root contexts in AVC lines read by applications</string>
     <string name="settings_sulog">SU Log</string>
     <string name="settings_sulog_summary">Record Root-related events into KernelSU sulog files</string>
     <string name="feature_status_unsupported_summary">Kernel does not support this feature</string>
