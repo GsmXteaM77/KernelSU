@@ -248,6 +248,9 @@ void __init ksu_syscall_hook_manager_init(void)
 #endif
     ksu_register_syscall_hook(__NR_fstat, ksu_susfs_handle_fstat);
     ksu_register_syscall_hook(__NR_openat, ksu_susfs_handle_openat);
+#ifdef __NR_uname
+    ksu_register_syscall_hook(__NR_uname, ksu_susfs_handle_uname);
+#endif
 #ifdef __NR_openat2
     ksu_register_syscall_hook(__NR_openat2, ksu_susfs_handle_openat2);
 #endif
