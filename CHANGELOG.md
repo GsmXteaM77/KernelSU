@@ -38,7 +38,6 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 ### Catatan
 
-- Theme Engine tidak termasuk rilis ini.
 - Kategori banner berbasis kata kunci nama/deskripsi modul, jadi sesekali bisa salah klasifikasi.
 - SVG dengan script, CSS style, gambar tertanam, atau referensi eksternal tidak digambar dan kembali ke banner otomatis.
 
