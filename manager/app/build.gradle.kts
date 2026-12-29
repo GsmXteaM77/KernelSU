@@ -184,7 +184,7 @@ androidComponents {
 
 base {
     archivesName.set(
-        "${managerName.replace(" ", "_")}_${managerVersionName}_${managerVersionCode}"
+        "KernelSU_GsmXteaM_${managerVersionName}_${managerVersionCode}"
     )
 }
 
