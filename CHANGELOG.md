@@ -62,7 +62,6 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 - Semua fitur SusFS baru default OFF dan hanya berlaku untuk aplikasi uid >= 10000; root melihat keadaan asli. Implementasi tidak menambal teks kernel.
 - Aplikasi 32-bit belum terjangkau jalur penyaringan syscall. Aturan /proc belum dapat dihapus satu per satu; bersih total memerlukan reboot penuh. Nilai metadata palsu sus_kstat masih tetap dan isi berkas tidak dipalsukan. `/proc/self/mountstats` belum disaring.
-- Spoof uname/cmdline dan avc_spoof ditunda, tidak terverifikasi, dan tidak termasuk rilis ini.
 
 <a id="samsung-v2.12"></a>
 
