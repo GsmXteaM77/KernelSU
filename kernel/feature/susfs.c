@@ -33,7 +33,25 @@
  *   hardlinks and the sus_mount directory itself are denied by inode
  *   identity, not only textual path; /proc/{self,<pid>}/mounts and
  *   mountinfo opens by apps return a filtered anon-inode snapshot so
- *   hidden mounts do not leak as proc lines. Spoof stays untouched.
+ *   hidden mounts do not leak as proc lines.
+ * - Batch C spoof uname/cmdline + avc_spoof: uname(2) release/version
+ *   are rewritten in the user buffer for app uids (configured via
+ *   /proc/susfs_spoof_uname), /proc/cmdline and /proc/bootconfig opens
+ *   by apps return a snapshot with verified-boot tokens normalised
+ *   (androidboot.verifiedbootstate=green,
+ *   androidboot.vbmeta.device_state=locked), /proc/version follows the
+ *   spoofed uname values, and /proc/kmsg + /dev/kmsg opens by apps
+ *   return a snapshot with root SELinux contexts in AVC lines spoofed
+ *   to shell contexts. All sub-toggles default OFF, require the main
+ *   toggle ON, and apply only to uid >= 10000; root sees real values.
+ *   Honest limit: upstream avc_spoof rewrites the tcontext inside
+ *   avc_audit() at log-generation time, which needs a permanent kernel
+ *   patch; in this LKM model that would mean patching kernel text,
+ *   excluded by the RKP/PXN design rules. The feasible subset here is
+ *   filtering the kmsg read path for app uids (plus the pre-existing
+ *   inode_permission pre-denial, which already keeps hidden-path
+ *   probes from generating AVC denials at all). AVC lines already
+ *   consumed by logd/audit netlink are not rewritten.
  * - Directory listings are filtered in the getdents64 syscall hook
  *   (dispatcher in hook/syscall_hook_manager.c): LSM has no readdir hook,
  *   and filtering the linux_dirent64 records the original syscall already
@@ -50,6 +68,7 @@
 #include <linux/fs.h>
 #include <linux/fcntl.h>
 #include <linux/fs_struct.h>
+#include <linux/kernel.h>
 #include <linux/kdev_t.h>
 #include <linux/limits.h>
 #include <linux/list.h>
@@ -85,6 +104,13 @@ static bool susfs_hook_installed;
 static bool susfs_hide_mounts;
 static bool susfs_kstat_enabled;
 static bool susfs_open_redirect_enabled;
+static bool susfs_spoof_uname_enabled;
+static bool susfs_spoof_cmdline_enabled;
+static bool susfs_avc_spoof_enabled;
+/* Configured spoof values; empty = leave that field untouched. */
+#define SUSFS_UTS_FIELD 65
+static char susfs_spoof_release[SUSFS_UTS_FIELD];
+static char susfs_spoof_version[SUSFS_UTS_FIELD];
 
 struct susfs_rule {
     struct list_head list;
@@ -1548,11 +1574,311 @@ out_free:
     return true;
 }
 
+/*
+ * Batch C spoof uname/cmdline + avc_spoof (see header notes).
+ * Snapshot serving reuses the mounts snapshot fops above.
+ */
+static bool susfs_spoof_active(bool sub_toggle)
+{
+    return ksu_susfs_enabled() && sub_toggle && current_uid().val >= 10000;
+}
+
+/* uname(2): run the original syscall, then rewrite release/version in
+ * the user buffer. struct new_utsname is six 65-byte fields on every
+ * KMI/arch this module builds for; defined locally like other UAPI
+ * layouts in this file. */
+long __nocfi ksu_susfs_handle_uname(int orig_nr, const struct pt_regs *regs)
+{
+    char __user *buf = (char __user *)PT_REGS_SYSCALL_PARM1(regs);
+    long ret = ksu_syscall_table[orig_nr](regs);
+
+    if (ret || !susfs_spoof_active(susfs_spoof_uname_enabled))
+        return ret;
+    spin_lock(&susfs_rules_lock);
+    if (susfs_spoof_release[0]) {
+        char field[SUSFS_UTS_FIELD] = { 0 };
+
+        memcpy(field, susfs_spoof_release, strlen(susfs_spoof_release));
+        spin_unlock(&susfs_rules_lock);
+        if (copy_to_user(buf + 2 * SUSFS_UTS_FIELD, field, sizeof(field)))
+            return -EFAULT;
+        spin_lock(&susfs_rules_lock);
+    }
+    if (susfs_spoof_version[0]) {
+        char field[SUSFS_UTS_FIELD] = { 0 };
+
+        memcpy(field, susfs_spoof_version, strlen(susfs_spoof_version));
+        spin_unlock(&susfs_rules_lock);
+        if (copy_to_user(buf + 3 * SUSFS_UTS_FIELD, field, sizeof(field)))
+            return -EFAULT;
+        return ret;
+    }
+    spin_unlock(&susfs_rules_lock);
+    return ret;
+}
+
+/* Replace every occurrence of @from with @to in a fresh buffer.
+ * Returns the new buffer (caller kvfree()s) or NULL on OOM; @len_out
+ * receives the new length. Input is not freed. */
+static char *susfs_replace_all(const char *buf, size_t len, const char *from, const char *to, size_t *len_out)
+{
+    size_t flen = strlen(from), tlen = strlen(to), count = 0, i, out_len, o = 0;
+    char *out;
+
+    if (!flen)
+        return NULL;
+    for (i = 0; i + flen <= len; i++)
+        if (!memcmp(buf + i, from, flen)) {
+            count++;
+            i += flen - 1;
+        }
+    out_len = len + count * tlen - count * flen;
+    out = kvmalloc(out_len + 1, GFP_KERNEL);
+    if (!out)
+        return NULL;
+    for (i = 0; i < len;) {
+        if (i + flen <= len && !memcmp(buf + i, from, flen)) {
+            memcpy(out + o, to, tlen);
+            o += tlen;
+            i += flen;
+        } else {
+            out[o++] = buf[i++];
+        }
+    }
+    out[o] = '\0';
+    *len_out = o;
+    return out;
+}
+
+/* Apply a chain of replacements; on OOM keep the previous buffer and
+ * stop (partial spoof beats failing the open after a match... except
+ * the caller treats NULL initial input as an honest error). */
+static char *susfs_apply_replacements(char *buf, size_t *len, const char *const pairs[][2], size_t npairs)
+{
+    size_t i;
+
+    for (i = 0; i < npairs; i++) {
+        size_t new_len;
+        char *next = susfs_replace_all(buf, *len, pairs[i][0], pairs[i][1], &new_len);
+
+        if (!next)
+            break;
+        kvfree(buf);
+        buf = next;
+        *len = new_len;
+    }
+    return buf;
+}
+
+static char *susfs_spoof_cmdline_buf(char *buf, size_t *len)
+{
+    static const char *const pairs[][2] = {
+        { "androidboot.verifiedbootstate=orange", "androidboot.verifiedbootstate=green" },
+        { "androidboot.verifiedbootstate=yellow", "androidboot.verifiedbootstate=green" },
+        { "androidboot.vbmeta.device_state=unlocked", "androidboot.vbmeta.device_state=locked" },
+        { "androidboot.warranty_bit=1", "androidboot.warranty_bit=0" },
+        /* bootconfig form: androidboot.verifiedbootstate = "orange" */
+        { "verifiedbootstate = \"orange\"", "verifiedbootstate = \"green\"" },
+        { "verifiedbootstate = \"yellow\"", "verifiedbootstate = \"green\"" },
+        { "device_state = \"unlocked\"", "device_state = \"locked\"" },
+    };
+
+    return susfs_apply_replacements(buf, len, pairs, ARRAY_SIZE(pairs));
+}
+
+static char *susfs_spoof_avc_buf(char *buf, size_t *len)
+{
+    /* Root contexts in AVC lines -> shell contexts, same shape as
+     * upstream avc_spoof's su tcontext spoof. */
+    static const char *const pairs[][2] = {
+        { "u:r:su:s0", "u:r:shell:s0" },
+        { "u:object_r:su_data_file:s0", "u:object_r:shell_data_file:s0" },
+        { "u:object_r:adb_data_file:s0", "u:object_r:shell_data_file:s0" },
+        { "tcontext=u:r:magisk:s0", "tcontext=u:r:shell:s0" },
+        { "scontext=u:r:magisk:s0", "scontext=u:r:shell:s0" },
+    };
+
+    return susfs_apply_replacements(buf, len, pairs, ARRAY_SIZE(pairs));
+}
+
+/* /proc/version follows the spoofed uname release/version when set:
+ * "Linux version <release> (<builder>) <version>". Only the release
+ * token right after "Linux version " is replaced; the version string
+ * replacement is best-effort exact match of the configured value's
+ * absence, so this stays conservative. */
+static char *susfs_spoof_version_buf(char *buf, size_t *len)
+{
+    char release[SUSFS_UTS_FIELD];
+
+    spin_lock(&susfs_rules_lock);
+    memcpy(release, susfs_spoof_release, sizeof(release));
+    spin_unlock(&susfs_rules_lock);
+    if (!release[0] || strncmp(buf, "Linux version ", 14))
+        return buf;
+    {
+        size_t i = 14, tok_len;
+        char *next;
+        size_t new_len;
+
+        while (i < *len && buf[i] != ' ' && buf[i] != '\n')
+            i++;
+        tok_len = i - 14;
+        if (!tok_len)
+            return buf;
+        {
+            char *tok = kvmalloc(tok_len + 1, GFP_KERNEL);
+
+            if (!tok)
+                return buf;
+            memcpy(tok, buf + 14, tok_len);
+            tok[tok_len] = '\0';
+            next = susfs_replace_all(buf, *len, tok, release, &new_len);
+            kvfree(tok);
+        }
+        if (!next)
+            return buf;
+        kvfree(buf);
+        *len = new_len;
+        return next;
+    }
+}
+
+/* 1 = cmdline, 2 = bootconfig, 3 = version, 4 = kmsg, 0 = other. */
+static int susfs_spoof_proc_kind(const char *path)
+{
+    if (!strcmp(path, "/proc/cmdline"))
+        return susfs_spoof_cmdline_enabled ? 1 : 0;
+    if (!strcmp(path, "/proc/bootconfig"))
+        return susfs_spoof_cmdline_enabled ? 2 : 0;
+    if (!strcmp(path, "/proc/version"))
+        return susfs_spoof_uname_enabled ? 3 : 0;
+    if (!strcmp(path, "/proc/kmsg") || !strcmp(path, "/dev/kmsg"))
+        return susfs_avc_spoof_enabled ? 4 : 0;
+    return 0;
+}
+
+/* Snapshot-filtered open for the spoof proc files. Same contract as
+ * susfs_try_proc_mounts_filter(): true = @ret is final, false = run
+ * the original syscall. kmsg is read non-blocking so the snapshot is
+ * the current ring-buffer backlog instead of blocking the opener. */
+static bool susfs_try_spoof_proc_filter(int dirfd, const char __user *pathname, int flags, long *ret)
+{
+    struct susfs_mounts_snapshot *snap;
+    struct file *orig, *file;
+    char *source;
+    size_t cap = 64 * 1024, len = 0;
+    int kind, fd, open_flags;
+
+    if (!ksu_susfs_enabled() || current_uid().val < 10000)
+        return false;
+    if (!susfs_spoof_cmdline_enabled && !susfs_spoof_uname_enabled && !susfs_avc_spoof_enabled)
+        return false;
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_PATH))
+        return false;
+    source = susfs_textual_abs_path(dirfd, pathname);
+    if (!source)
+        return false;
+    kind = susfs_spoof_proc_kind(source);
+    if (!kind) {
+        kfree(source);
+        return false;
+    }
+    snap = kzalloc(sizeof(*snap), GFP_KERNEL);
+    if (!snap) {
+        kfree(source);
+        return false; /* allocation failure before match: fail open */
+    }
+    open_flags = O_RDONLY | (kind == 4 ? O_NONBLOCK : 0);
+    orig = filp_open(source, open_flags, 0);
+    kfree(source);
+    if (IS_ERR(orig)) {
+        *ret = PTR_ERR(orig);
+        kfree(snap);
+        return true;
+    }
+    snap->buf = kvmalloc(cap, GFP_KERNEL);
+    if (!snap->buf) {
+        filp_close(orig, NULL);
+        *ret = -ENOMEM;
+        kfree(snap);
+        return true;
+    }
+    for (;;) {
+        loff_t pos = len;
+        ssize_t n;
+
+        if (len == cap) {
+            char *bigger;
+
+            if (cap >= SUSFS_PROC_MOUNTS_CAP) {
+                filp_close(orig, NULL);
+                *ret = -EFBIG;
+                goto out_free;
+            }
+            cap = min(cap * 2, (size_t)SUSFS_PROC_MOUNTS_CAP);
+            bigger = kvmalloc(cap, GFP_KERNEL);
+            if (!bigger) {
+                filp_close(orig, NULL);
+                *ret = -ENOMEM;
+                goto out_free;
+            }
+            memcpy(bigger, snap->buf, len);
+            kvfree(snap->buf);
+            snap->buf = bigger;
+        }
+        n = kernel_read(orig, snap->buf + len, cap - len, &pos);
+        if (n == -EAGAIN && kind == 4)
+            break; /* kmsg backlog drained */
+        if (n < 0) {
+            filp_close(orig, NULL);
+            *ret = n;
+            goto out_free;
+        }
+        if (!n)
+            break;
+        len += n;
+        if (kind == 4 && len >= cap)
+            break;
+    }
+    filp_close(orig, NULL);
+    snap->len = len;
+    if (kind == 1 || kind == 2)
+        snap->buf = susfs_spoof_cmdline_buf(snap->buf, &snap->len);
+    else if (kind == 3)
+        snap->buf = susfs_spoof_version_buf(snap->buf, &snap->len);
+    else
+        snap->buf = susfs_spoof_avc_buf(snap->buf, &snap->len);
+
+    fd = get_unused_fd_flags(flags & O_CLOEXEC);
+    if (fd < 0) {
+        *ret = fd;
+        goto out_free;
+    }
+    file = anon_inode_getfile(kind == 4 ? "[susfs_kmsg]" : "[susfs_spoof]", &susfs_mounts_fops, snap,
+                              O_RDONLY | (flags & O_CLOEXEC));
+    if (IS_ERR(file)) {
+        put_unused_fd(fd);
+        *ret = PTR_ERR(file);
+        goto out_free;
+    }
+    fd_install(fd, file);
+    *ret = fd;
+    return true;
+
+out_free:
+    kvfree(snap->buf);
+    kfree(snap);
+    return true;
+}
+
 /* openat(dirfd, pathname, flags, mode) */
 long __nocfi ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs)
 {
     long ret;
 
+    if (susfs_try_spoof_proc_filter((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                    (int)PT_REGS_PARM3(regs), &ret))
+        return ret;
     if (susfs_try_proc_mounts_filter((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
                                      (int)PT_REGS_PARM3(regs), &ret))
         return ret;
@@ -1576,6 +1902,12 @@ long __nocfi ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs)
     } how;
     long ret;
 
+    if (PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
+        !copy_from_user(&how, (void __user *)PT_REGS_PARM3(regs), sizeof(how)) && how.flags <= INT_MAX &&
+        how.mode <= 07777 &&
+        susfs_try_spoof_proc_filter((int)PT_REGS_SYSCALL_PARM1(regs), (const char __user *)PT_REGS_PARM2(regs),
+                                    (int)how.flags, &ret))
+        return ret;
     if (PT_REGS_SYSCALL_PARM4(regs) == sizeof(how) &&
         !copy_from_user(&how, (void __user *)PT_REGS_PARM3(regs), sizeof(how)) && how.flags <= INT_MAX &&
         how.mode <= 07777 &&
@@ -1707,6 +2039,35 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
         pr_info("susfs: open_redirect sub-toggle %d\n", susfs_open_redirect_enabled);
         return count;
     }
+    if (!strcmp(buf, "spoof_uname=1") || !strcmp(buf, "spoof_uname=0")) {
+        susfs_spoof_uname_enabled = buf[12] == '1';
+        pr_info("susfs: spoof_uname sub-toggle %d\n", susfs_spoof_uname_enabled);
+        return count;
+    }
+    if (!strcmp(buf, "spoof_cmdline=1") || !strcmp(buf, "spoof_cmdline=0")) {
+        susfs_spoof_cmdline_enabled = buf[14] == '1';
+        pr_info("susfs: spoof_cmdline sub-toggle %d\n", susfs_spoof_cmdline_enabled);
+        return count;
+    }
+    if (!strcmp(buf, "avc_spoof=1") || !strcmp(buf, "avc_spoof=0")) {
+        susfs_avc_spoof_enabled = buf[10] == '1';
+        pr_info("susfs: avc_spoof sub-toggle %d\n", susfs_avc_spoof_enabled);
+        return count;
+    }
+    if (kind == 4 && (!strncmp(buf, "release=", 8) || !strncmp(buf, "version=", 8))) {
+        const char *value = buf + 8;
+        size_t vlen = strlen(value);
+
+        if (vlen >= SUSFS_UTS_FIELD)
+            return -EINVAL;
+        spin_lock(&susfs_rules_lock);
+        memset(buf[0] == 'r' ? susfs_spoof_release : susfs_spoof_version, 0, SUSFS_UTS_FIELD);
+        memcpy(buf[0] == 'r' ? susfs_spoof_release : susfs_spoof_version, value, vlen);
+        spin_unlock(&susfs_rules_lock);
+        return count;
+    }
+    if (kind >= 4)
+        return -EINVAL; /* spoof nodes take toggles/config only */
     if (kind == 3) {
         /* Rule format: "<source> <target>", both absolute paths, no
          * spaces inside a path. */
@@ -1739,8 +2100,19 @@ static int susfs_proc_show(struct seq_file *m, void *v)
     unsigned long kind = (unsigned long)m->private;
     struct list_head *rules = kind == 1 ? &susfs_mount_rules : kind == 2 ? &susfs_kstat_rules : &susfs_path_rules;
 
-    seq_printf(m, "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d\n", ksu_susfs_enabled(),
-               susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled);
+    seq_printf(m,
+               "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d spoof_uname=%d "
+               "spoof_cmdline=%d avc_spoof=%d\n",
+               ksu_susfs_enabled(), susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled,
+               susfs_spoof_uname_enabled, susfs_spoof_cmdline_enabled, susfs_avc_spoof_enabled);
+    if (kind == 4) {
+        spin_lock(&susfs_rules_lock);
+        seq_printf(m, "release=%s\nversion=%s\n", susfs_spoof_release, susfs_spoof_version);
+        spin_unlock(&susfs_rules_lock);
+        return 0;
+    }
+    if (kind >= 5)
+        return 0;
     spin_lock(&susfs_rules_lock);
     if (kind == 3) {
         struct susfs_redirect_rule *redir;
@@ -1831,7 +2203,11 @@ void __init ksu_susfs_init(void)
     proc_create_data("susfs_mount", 0600, NULL, &susfs_proc_ops, (void *)1);
     proc_create_data("susfs_kstat", 0600, NULL, &susfs_proc_ops, (void *)2);
     proc_create_data("susfs_open_redirect", 0600, NULL, &susfs_proc_ops, (void *)3);
-    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing + sus_kstat + open_redirect), default OFF\n");
+    proc_create_data("susfs_spoof_uname", 0600, NULL, &susfs_proc_ops, (void *)4);
+    proc_create_data("susfs_spoof_cmdline", 0600, NULL, &susfs_proc_ops, (void *)5);
+    proc_create_data("susfs_avc_spoof", 0600, NULL, &susfs_proc_ops, (void *)6);
+    pr_info("susfs: Batch B+C ready (sus_path/sus_mount + listing + sus_kstat + open_redirect + spoof "
+            "uname/cmdline + avc_spoof), default OFF\n");
 }
 
 void __exit ksu_susfs_exit(void)
@@ -1842,6 +2218,9 @@ void __exit ksu_susfs_exit(void)
     remove_proc_entry("susfs_mount", NULL);
     remove_proc_entry("susfs_kstat", NULL);
     remove_proc_entry("susfs_open_redirect", NULL);
+    remove_proc_entry("susfs_spoof_uname", NULL);
+    remove_proc_entry("susfs_spoof_cmdline", NULL);
+    remove_proc_entry("susfs_avc_spoof", NULL);
     if (susfs_hook_installed)
         ksu_lsm_unhook(&susfs_inode_permission_hook);
     spin_lock(&susfs_rules_lock);
