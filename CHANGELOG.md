@@ -2,6 +2,24 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+<a id="samsung-v2.15"></a>
+
+## [samsung-v2.15](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.15) — 2026-12-30
+
+### Diperbarui
+
+- **Sinkronisasi upstream KernelSU v3.3.2** (PR [#18](https://github.com/GsmXteaM77/KernelSU/pull/18), 15 commit dari tiann/KernelSU main `747fc27a`): perbaikan locking SELinux status file, optimasi SELinux hide context/access (parse-once), preserve SELinux callbacks saat hook rollback, pemisahan flag KSU dari `TIF_SYSCALL_TRACEPOINT`, MO support berdasarkan versi kernel, sync filesystem saat soft reboot, perbaikan WebUI insets/payload/bridge, dan update Miuix 0.9.5-rc07. Konflik merge di `selinux_hide.c`, `setuid_hook.c`, `syscall_hook_manager.c`, `tp_marker.c`, dan `sepolicy.rs` diselesaikan dengan mempertahankan call-through RKP, marking/hook SusFS, Smart Module Banner, dan workflow rilis Samsung.
+
+### Diuji
+
+- CI hijau 17/17 pada PR #18, termasuk LKM 9 varian KMI dan Build Manager.
+- Uji perangkat Samsung Galaxy Tab A9 4G SM-X115 (Manager 32887): Manager terpasang menimpa versi lama tanpa root ulang, root aktif, Smart Module Banner bekerja, tombol SusFS ON/OFF normal. SusFS ON: mount kernelsu tidak terlihat di `/proc/mounts`, folder `/data/adb/ksu` normal dari root, tidak ada log error SusFS. SusFS OFF: log kernel mencatat `KernelSU: susfs: set to 0`.
+
+### Catatan
+
+- Konten fork sinkron penuh dengan upstream `747fc27a`; riwayat 15 commit upstream tidak ikut ter-merge (port konten), jadi sinkronisasi berikutnya mungkin konflik lagi di titik yang sama.
+- SusFS tetap default OFF.
+
 <a id="samsung-v2.14"></a>
 
 ## [samsung-v2.14](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.14) — 2026-12-28

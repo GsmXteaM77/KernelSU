@@ -4,7 +4,7 @@ Port **KernelSU** terbaru dari [tiann/KernelSU](https://github.com/tiann/KernelS
 
 ## ⬇️ Rilis terbaru
 
-**[KernelSU GsmXteaM samsung-v2.14](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.14)**
+**[KernelSU GsmXteaM samsung-v2.15](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.15)**
 
 Satu paket universal berisi:
 
@@ -35,7 +35,7 @@ Semua fitur baru **default OFF** dan hanya berlaku untuk aplikasi non-root. Root
 
 ### Bootloader terkunci — late-load via DirtyFrag
 
-1. Install Manager dari [rilis terbaru](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.14).
+1. Install Manager dari [rilis terbaru](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.15).
 2. Install [DirtyFrag](https://github.com/mitschud/DirtyFrag), lalu pilih Manager ini di kartu **SU Manager**.
 3. Tekan **Run exploit**.
 
@@ -65,7 +65,7 @@ Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash has
 
 ## 📝 Changelog
 
-Riwayat perubahan lengkap tersedia di **[CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.14)**.
+Riwayat perubahan lengkap tersedia di **[CHANGELOG.md](https://github.com/GsmXteaM77/KernelSU/blob/main/CHANGELOG.md#samsung-v2.15)**.
 
 ## 🙏 Kredit
 
