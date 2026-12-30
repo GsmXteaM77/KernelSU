@@ -2,13 +2,21 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
-## Belum rilis
+<a id="samsung-v2.16"></a>
+
+## [samsung-v2.16](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.16) — 2026-12-30
 
 ### Ditambahkan
 
 - **Spoof uname/cmdline + avc_spoof** (Batch C lanjutan, pekerjaan tertunda sejak samsung-v2.13): sub-toggle `spoof_uname=1` via `/proc/susfs_spoof_uname` (konfigurasi `release=`/`version=`), `spoof_cmdline=1` via `/proc/susfs_spoof_cmdline`, dan `avc_spoof=1` via `/proc/susfs_avc_spoof`. Semua default OFF, hanya saat SusFS utama ON, hanya uid aplikasi >= 10000; root melihat nilai asli. uname release/version ditulis ulang di buffer pengguna, `/proc/cmdline` dan `/proc/bootconfig` dinormalisasi token verified-boot-nya, `/proc/version` mengikuti release spoof, dan bacaan kmsg aplikasi menyamarkan konteks root di baris AVC menjadi konteks shell.
 - Batas jujur avc_spoof: upstream menulis ulang tcontext di dalam `avc_audit()` saat log dibuat, yang butuh patch kernel permanen; di model LKM ini itu berarti patch teks kernel, dilarang aturan desain RKP/PXN. Subset yang layak di sini adalah penyaringan jalur baca kmsg untuk uid aplikasi; baris AVC yang sudah dikonsumsi logd/audit netlink tidak ditulis ulang.
-- Belum teruji di perangkat; menunggu uji SM-X115 sebelum masuk rilis.
+- **Tiga toggle Manager** di bawah toggle SusFS utama (Spoof uname, Spoof cmdline, AVC spoof) lewat jalur fitur kernel (ioctl), status tersimpan lewat ksud; node `/proc/susfs_*` tetap ada untuk pemakaian manual root.
+
+### Diuji
+
+- Uji perangkat Samsung Galaxy Tab A9 4G SM-X115 (Manager PR 32904): spoof uname lolos (aplikasi melihat release hasil spoof, root melihat nilai asli); toggle Manager terverifikasi dua arah (ON → kernel `spoof_uname=1 spoof_cmdline=1 avc_spoof=1`, OFF → ketiganya `0`).
+- Spoof cmdline tidak terverifikasi dari uid aplikasi karena SELinux perangkat menolak membaca `/proc/cmdline` dan `/proc/bootconfig`.
+- CI hijau pada PR #20 dan main, termasuk LKM 9 varian KMI dan Build Manager.
 
 <a id="samsung-v2.15"></a>
 
