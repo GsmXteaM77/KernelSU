@@ -116,6 +116,9 @@ static bool susfs_avc_spoof_enabled;
  * can be verified even where SELinux denies app reads. */
 static atomic_long_t susfs_spoof_cmdline_hits;
 static atomic_long_t susfs_avc_spoof_hits;
+/* Last root-triggered spoof selftest result: none|ok|off|fail.
+ * Guarded by susfs_rules_lock. */
+static char susfs_selftest_result[8] = "none";
 /* Configured spoof values; empty = leave that field untouched. */
 #define SUSFS_UTS_FIELD 65
 static char susfs_spoof_release[SUSFS_UTS_FIELD];
@@ -1890,6 +1893,118 @@ out_free:
     return true;
 }
 
+
+/* Read a whole proc file into a fresh buffer (caller kvfree()s).
+ * Used by the root selftest below; the app path inlines its own
+ * read because it must hand the snapshot out as an fd. */
+static char *susfs_read_snapshot(const char *path, int open_flags, size_t *len_out)
+{
+    struct file *orig;
+    char *buf;
+    size_t cap = 64 * 1024, len = 0;
+
+    orig = filp_open(path, open_flags, 0);
+    if (IS_ERR(orig))
+        return NULL;
+    buf = kvmalloc(cap, GFP_KERNEL);
+    if (!buf) {
+        filp_close(orig, NULL);
+        return NULL;
+    }
+    for (;;) {
+        loff_t pos = len;
+        ssize_t n;
+
+        if (len == cap) {
+            char *bigger;
+
+            if (cap >= SUSFS_PROC_MOUNTS_CAP)
+                break;
+            cap = min(cap * 2, (size_t)SUSFS_PROC_MOUNTS_CAP);
+            bigger = kvmalloc(cap, GFP_KERNEL);
+            if (!bigger) {
+                kvfree(buf);
+                filp_close(orig, NULL);
+                return NULL;
+            }
+            memcpy(bigger, buf, len);
+            kvfree(buf);
+            buf = bigger;
+        }
+        n = kernel_read(orig, buf + len, cap - len, &pos);
+        if (n == -EAGAIN)
+            break; /* kmsg backlog drained */
+        if (n < 0) {
+            kvfree(buf);
+            filp_close(orig, NULL);
+            return NULL;
+        }
+        if (!n)
+            break;
+        len += n;
+    }
+    filp_close(orig, NULL);
+    *len_out = len;
+    return buf;
+}
+
+/* Root-triggered proof that the spoof paths work, for devices where
+ * SELinux denies app/shell reads of /proc/cmdline before the spoof
+ * can apply (hits stay 0 through no fault of the feature). Runs the
+ * exact snapshot+spoof code an app read would, counts hits the same
+ * way, and records the outcome for the status line. Only with SusFS
+ * main ON and the related sub-toggle ON. */
+static int susfs_spoof_selftest(void)
+{
+    bool did = false, failed = false;
+    const char *result;
+
+    if (!ksu_susfs_enabled() || (!susfs_spoof_cmdline_enabled && !susfs_avc_spoof_enabled)) {
+        result = "off";
+        goto out;
+    }
+    if (susfs_spoof_cmdline_enabled) {
+        static const char *const paths[] = { "/proc/cmdline", "/proc/bootconfig" };
+        size_t i;
+
+        for (i = 0; i < ARRAY_SIZE(paths); i++) {
+            size_t len = 0;
+            char *buf = susfs_read_snapshot(paths[i], O_RDONLY, &len);
+
+            if (!buf) {
+                failed = true;
+                continue;
+            }
+            buf = susfs_spoof_cmdline_buf(buf, &len);
+            kvfree(buf);
+            atomic_long_inc(&susfs_spoof_cmdline_hits);
+            did = true;
+        }
+    }
+    if (susfs_avc_spoof_enabled) {
+        size_t len = 0, avc_hits = 0;
+        char *buf = susfs_read_snapshot("/proc/kmsg", O_RDONLY | O_NONBLOCK, &len);
+
+        if (!buf) {
+            failed = true;
+        } else {
+            buf = susfs_spoof_avc_buf(buf, &len, &avc_hits);
+            kvfree(buf);
+            if (avc_hits)
+                atomic_long_add(avc_hits, &susfs_avc_spoof_hits);
+            did = true;
+        }
+    }
+    result = did && !failed ? "ok" : "fail";
+out:
+    spin_lock(&susfs_rules_lock);
+    strscpy(susfs_selftest_result, result, sizeof(susfs_selftest_result));
+    spin_unlock(&susfs_rules_lock);
+    pr_info("susfs: spoof selftest %s cmdline_hits=%ld avc_hits=%ld\n", result,
+            atomic_long_read(&susfs_spoof_cmdline_hits), atomic_long_read(&susfs_avc_spoof_hits));
+    return !strcmp(result, "ok") ? 0 : -EPERM;
+}
+
 /* openat(dirfd, pathname, flags, mode) */
 long __nocfi ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs)
 {
@@ -2073,6 +2188,10 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
         pr_info("susfs: avc_spoof sub-toggle %d\n", susfs_avc_spoof_enabled);
         return count;
     }
+    if (kind == 4 && !strcmp(buf, "selftest=1")) {
+        ret = susfs_spoof_selftest();
+        return ret ? ret : (ssize_t)count;
+    }
     if (kind == 4 && (!strncmp(buf, "release=", 8) || !strncmp(buf, "version=", 8))) {
         const char *value = buf + 8;
         size_t vlen = strlen(value);
@@ -2121,10 +2240,11 @@ static int susfs_proc_show(struct seq_file *m, void *v)
 
     seq_printf(m,
                "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d spoof_uname=%d "
-               "spoof_cmdline=%d avc_spoof=%d cmdline_hits=%ld avc_hits=%ld\n",
+               "spoof_cmdline=%d avc_spoof=%d cmdline_hits=%ld avc_hits=%ld selftest=%s\n",
                ksu_susfs_enabled(), susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled,
                susfs_spoof_uname_enabled, susfs_spoof_cmdline_enabled, susfs_avc_spoof_enabled,
-               atomic_long_read(&susfs_spoof_cmdline_hits), atomic_long_read(&susfs_avc_spoof_hits));
+               atomic_long_read(&susfs_spoof_cmdline_hits), atomic_long_read(&susfs_avc_spoof_hits),
+               susfs_selftest_result);
     if (kind == 4) {
         spin_lock(&susfs_rules_lock);
         seq_printf(m, "release=%s\nversion=%s\n", susfs_spoof_release, susfs_spoof_version);
