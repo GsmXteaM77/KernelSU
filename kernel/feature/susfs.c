@@ -62,6 +62,7 @@
  *   skipped by the sys_enter redirect and are not filtered.
  */
 #include <linux/anon_inodes.h>
+#include <linux/atomic.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/file.h>
@@ -108,6 +109,13 @@ static bool susfs_open_redirect_enabled;
 static bool susfs_spoof_uname_enabled;
 static bool susfs_spoof_cmdline_enabled;
 static bool susfs_avc_spoof_enabled;
+/* Proof counters: spoof applications actually served to app uids.
+ * cmdline_hits counts filtered cmdline/bootconfig snapshots handed
+ * to uid >= 10000; avc_hits counts root contexts actually rewritten
+ * in kmsg snapshots. Shown on the proc status line so the feature
+ * can be verified even where SELinux denies app reads. */
+static atomic_long_t susfs_spoof_cmdline_hits;
+static atomic_long_t susfs_avc_spoof_hits;
 /* Configured spoof values; empty = leave that field untouched. */
 #define SUSFS_UTS_FIELD 65
 static char susfs_spoof_release[SUSFS_UTS_FIELD];
@@ -1621,7 +1629,8 @@ long __nocfi ksu_susfs_handle_uname(int orig_nr, const struct pt_regs *regs)
 /* Replace every occurrence of @from with @to in a fresh buffer.
  * Returns the new buffer (caller kvfree()s) or NULL on OOM; @len_out
  * receives the new length. Input is not freed. */
-static char *susfs_replace_all(const char *buf, size_t len, const char *from, const char *to, size_t *len_out)
+static char *susfs_replace_all(const char *buf, size_t len, const char *from, const char *to, size_t *len_out,
+                               size_t *count_out)
 {
     size_t flen = strlen(from), tlen = strlen(to), count = 0, i, out_len, o = 0;
     char *out;
@@ -1648,22 +1657,27 @@ static char *susfs_replace_all(const char *buf, size_t len, const char *from, co
     }
     out[o] = '\0';
     *len_out = o;
+    if (count_out)
+        *count_out = count;
     return out;
 }
 
 /* Apply a chain of replacements; on OOM keep the previous buffer and
  * stop (partial spoof beats failing the open after a match... except
  * the caller treats NULL initial input as an honest error). */
-static char *susfs_apply_replacements(char *buf, size_t *len, const char *const pairs[][2], size_t npairs)
+static char *susfs_apply_replacements(char *buf, size_t *len, const char *const pairs[][2], size_t npairs,
+                                      size_t *hits)
 {
     size_t i;
 
     for (i = 0; i < npairs; i++) {
-        size_t new_len;
-        char *next = susfs_replace_all(buf, *len, pairs[i][0], pairs[i][1], &new_len);
+        size_t new_len, count = 0;
+        char *next = susfs_replace_all(buf, *len, pairs[i][0], pairs[i][1], &new_len, &count);
 
         if (!next)
             break;
+        if (hits)
+            *hits += count;
         kvfree(buf);
         buf = next;
         *len = new_len;
@@ -1684,10 +1698,10 @@ static char *susfs_spoof_cmdline_buf(char *buf, size_t *len)
         { "device_state = \"unlocked\"", "device_state = \"locked\"" },
     };
 
-    return susfs_apply_replacements(buf, len, pairs, ARRAY_SIZE(pairs));
+    return susfs_apply_replacements(buf, len, pairs, ARRAY_SIZE(pairs), NULL);
 }
 
-static char *susfs_spoof_avc_buf(char *buf, size_t *len)
+static char *susfs_spoof_avc_buf(char *buf, size_t *len, size_t *hits)
 {
     /* Root contexts in AVC lines -> shell contexts, same shape as
      * upstream avc_spoof's su tcontext spoof. */
@@ -1699,7 +1713,7 @@ static char *susfs_spoof_avc_buf(char *buf, size_t *len)
         { "scontext=u:r:magisk:s0", "scontext=u:r:shell:s0" },
     };
 
-    return susfs_apply_replacements(buf, len, pairs, ARRAY_SIZE(pairs));
+    return susfs_apply_replacements(buf, len, pairs, ARRAY_SIZE(pairs), hits);
 }
 
 /* /proc/version follows the spoofed uname release/version when set:
@@ -1733,7 +1747,7 @@ static char *susfs_spoof_version_buf(char *buf, size_t *len)
                 return buf;
             memcpy(tok, buf + 14, tok_len);
             tok[tok_len] = '\0';
-            next = susfs_replace_all(buf, *len, tok, release, &new_len);
+            next = susfs_replace_all(buf, *len, tok, release, &new_len, NULL);
             kvfree(tok);
         }
         if (!next)
@@ -1766,6 +1780,7 @@ static bool susfs_try_spoof_proc_filter(int dirfd, const char __user *pathname, 
 {
     struct susfs_mounts_snapshot *snap;
     struct file *orig, *file;
+    size_t avc_hits = 0;
     char *source;
     size_t cap = 64 * 1024, len = 0;
     int kind, fd, open_flags;
@@ -1848,7 +1863,7 @@ static bool susfs_try_spoof_proc_filter(int dirfd, const char __user *pathname, 
     else if (kind == 3)
         snap->buf = susfs_spoof_version_buf(snap->buf, &snap->len);
     else
-        snap->buf = susfs_spoof_avc_buf(snap->buf, &snap->len);
+        snap->buf = susfs_spoof_avc_buf(snap->buf, &snap->len, &avc_hits);
 
     fd = get_unused_fd_flags(flags & O_CLOEXEC);
     if (fd < 0) {
@@ -1863,6 +1878,10 @@ static bool susfs_try_spoof_proc_filter(int dirfd, const char __user *pathname, 
         goto out_free;
     }
     fd_install(fd, file);
+    if (kind == 1 || kind == 2)
+        atomic_long_inc(&susfs_spoof_cmdline_hits);
+    if (kind == 4 && avc_hits)
+        atomic_long_add(avc_hits, &susfs_avc_spoof_hits);
     *ret = fd;
     return true;
 
@@ -2103,9 +2122,10 @@ static int susfs_proc_show(struct seq_file *m, void *v)
 
     seq_printf(m,
                "susfs v2.4.0-batchc enabled=%d hide_mounts=%d kstat=%d open_redirect=%d spoof_uname=%d "
-               "spoof_cmdline=%d avc_spoof=%d\n",
+               "spoof_cmdline=%d avc_spoof=%d cmdline_hits=%ld avc_hits=%ld\n",
                ksu_susfs_enabled(), susfs_hide_mounts, susfs_kstat_enabled, susfs_open_redirect_enabled,
-               susfs_spoof_uname_enabled, susfs_spoof_cmdline_enabled, susfs_avc_spoof_enabled);
+               susfs_spoof_uname_enabled, susfs_spoof_cmdline_enabled, susfs_avc_spoof_enabled,
+               atomic_long_read(&susfs_spoof_cmdline_hits), atomic_long_read(&susfs_avc_spoof_hits));
     if (kind == 4) {
         spin_lock(&susfs_rules_lock);
         seq_printf(m, "release=%s\nversion=%s\n", susfs_spoof_release, susfs_spoof_version);
