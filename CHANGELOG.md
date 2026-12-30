@@ -2,6 +2,14 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+## Belum rilis
+
+### Ditambahkan
+
+- **Spoof uname/cmdline + avc_spoof** (Batch C lanjutan, pekerjaan tertunda sejak samsung-v2.13): sub-toggle `spoof_uname=1` via `/proc/susfs_spoof_uname` (konfigurasi `release=`/`version=`), `spoof_cmdline=1` via `/proc/susfs_spoof_cmdline`, dan `avc_spoof=1` via `/proc/susfs_avc_spoof`. Semua default OFF, hanya saat SusFS utama ON, hanya uid aplikasi >= 10000; root melihat nilai asli. uname release/version ditulis ulang di buffer pengguna, `/proc/cmdline` dan `/proc/bootconfig` dinormalisasi token verified-boot-nya, `/proc/version` mengikuti release spoof, dan bacaan kmsg aplikasi menyamarkan konteks root di baris AVC menjadi konteks shell.
+- Batas jujur avc_spoof: upstream menulis ulang tcontext di dalam `avc_audit()` saat log dibuat, yang butuh patch kernel permanen; di model LKM ini itu berarti patch teks kernel, dilarang aturan desain RKP/PXN. Subset yang layak di sini adalah penyaringan jalur baca kmsg untuk uid aplikasi; baris AVC yang sudah dikonsumsi logd/audit netlink tidak ditulis ulang.
+- Belum teruji di perangkat; menunggu uji SM-X115 sebelum masuk rilis.
+
 <a id="samsung-v2.15"></a>
 
 ## [samsung-v2.15](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.15) — 2026-12-30

@@ -52,6 +52,8 @@ interface SettingsRepository {
     suspend fun getSusfsStatus(): String
     fun isSusfsEnabled(): Boolean
     fun setSusfsEnabled(enabled: Boolean): Int
+    fun getSusfsSpoofStates(): Map<String, Boolean>
+    fun setSusfsSpoofEnabled(key: String, enabled: Boolean): Boolean
 
     suspend fun getSulogStatus(): String
     suspend fun getSulogPersistValue(): Long?

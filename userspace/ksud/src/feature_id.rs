@@ -15,10 +15,13 @@ pub enum FeatureId {
     // 5 was webview_zygote_umount (v3.3.0), keep it unused so stale configs don't apply
     ShellSuAdbOnly = 6,
     Susfs = 7,
+    SusfsSpoofUname = 8,
+    SusfsSpoofCmdline = 9,
+    SusfsAvcSpoof = 10,
 }
 
 impl FeatureId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::SuCompat,
         Self::KernelUmount,
         Self::Sulog,
@@ -26,6 +29,9 @@ impl FeatureId {
         Self::SelinuxHide,
         Self::ShellSuAdbOnly,
         Self::Susfs,
+        Self::SusfsSpoofUname,
+        Self::SusfsSpoofCmdline,
+        Self::SusfsAvcSpoof,
     ];
 
     pub const fn from_u32(id: u32) -> Option<Self> {
@@ -37,6 +43,9 @@ impl FeatureId {
             4 => Some(Self::SelinuxHide),
             6 => Some(Self::ShellSuAdbOnly),
             7 => Some(Self::Susfs),
+            8 => Some(Self::SusfsSpoofUname),
+            9 => Some(Self::SusfsSpoofCmdline),
+            10 => Some(Self::SusfsAvcSpoof),
             _ => None,
         }
     }
@@ -50,6 +59,9 @@ impl FeatureId {
             Self::SelinuxHide => "selinux_hide",
             Self::ShellSuAdbOnly => "shell_su_adb_only",
             Self::Susfs => "susfs",
+            Self::SusfsSpoofUname => "susfs_spoof_uname",
+            Self::SusfsSpoofCmdline => "susfs_spoof_cmdline",
+            Self::SusfsAvcSpoof => "susfs_avc_spoof",
         }
     }
 
@@ -74,6 +86,15 @@ impl FeatureId {
             Self::Susfs => {
                 "SusFS - hide sus_path and sus_mount entries from apps, including directory listings; sus_kstat spoofs stat metadata and open_redirect redirects opens (sub-toggles, default OFF)"
             }
+            Self::SusfsSpoofUname => {
+                "SusFS spoof uname - show a spoofed kernel release/version to apps (sub-toggle, default OFF)"
+            }
+            Self::SusfsSpoofCmdline => {
+                "SusFS spoof cmdline - normalize /proc/cmdline and bootconfig for apps (sub-toggle, default OFF)"
+            }
+            Self::SusfsAvcSpoof => {
+                "SusFS AVC spoof - mask root contexts in AVC lines read by apps (sub-toggle, default OFF)"
+            }
         }
     }
 }
@@ -87,6 +108,9 @@ pub fn parse_feature_id(name: &str) -> Result<FeatureId> {
         "selinux_hide" | "4" => Ok(FeatureId::SelinuxHide),
         "shell_su_adb_only" | "6" => Ok(FeatureId::ShellSuAdbOnly),
         "susfs" | "7" => Ok(FeatureId::Susfs),
+        "susfs_spoof_uname" | "8" => Ok(FeatureId::SusfsSpoofUname),
+        "susfs_spoof_cmdline" | "9" => Ok(FeatureId::SusfsSpoofCmdline),
+        "susfs_avc_spoof" | "10" => Ok(FeatureId::SusfsAvcSpoof),
         _ => bail!("Unknown feature: {name}"),
     }
 }

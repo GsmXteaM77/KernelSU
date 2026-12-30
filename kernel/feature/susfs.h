@@ -43,6 +43,13 @@ long ksu_susfs_handle_fstat(int orig_nr, const struct pt_regs *regs);
 long ksu_susfs_handle_openat(int orig_nr, const struct pt_regs *regs);
 long ksu_susfs_handle_openat2(int orig_nr, const struct pt_regs *regs);
 
+// spoof uname/cmdline + avc_spoof (Batch C): uname release/version
+// rewritten for app uids when configured via /proc/susfs_spoof_uname;
+// /proc/cmdline, /proc/bootconfig, /proc/version and kmsg opens by
+// apps are snapshot-filtered in the openat handlers above. All
+// sub-toggles default OFF, require main SusFS ON, uid >= 10000 only.
+long ksu_susfs_handle_uname(int orig_nr, const struct pt_regs *regs);
+
 void ksu_susfs_init(void);
 void ksu_susfs_exit(void);
 

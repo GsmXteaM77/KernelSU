@@ -19,6 +19,9 @@ static const char *const feature_names[KSU_FEATURE_MAX] = {
     [KSU_FEATURE_SELINUX_HIDE] = "selinux_hide",
     [KSU_FEATURE_SHELL_SU_ADB_ONLY] = "shell_su_adb_only",
     [KSU_FEATURE_SUSFS] = "susfs",
+    [KSU_FEATURE_SUSFS_SPOOF_UNAME] = "susfs_spoof_uname",
+    [KSU_FEATURE_SUSFS_SPOOF_CMDLINE] = "susfs_spoof_cmdline",
+    [KSU_FEATURE_SUSFS_AVC_SPOOF] = "susfs_avc_spoof",
 };
 
 // Features forced by boot config. Written only while parsing module params

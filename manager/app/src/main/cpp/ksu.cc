@@ -268,3 +268,31 @@ bool is_susfs_enabled() {
     }
     return value != 0;
 }
+
+// which: 0 = spoof_uname, 1 = spoof_cmdline, 2 = avc_spoof
+static uint32_t susfs_spoof_feature_id(int which) {
+    switch (which) {
+        case 0: return KSU_FEATURE_SUSFS_SPOOF_UNAME;
+        case 1: return KSU_FEATURE_SUSFS_SPOOF_CMDLINE;
+        default: return KSU_FEATURE_SUSFS_AVC_SPOOF;
+    }
+}
+
+int set_susfs_spoof_enabled(int which, bool enabled) {
+    if (!set_feature(susfs_spoof_feature_id(which), enabled ? 1 : 0)) {
+        return -errno;
+    }
+    return 0;
+}
+
+bool is_susfs_spoof_enabled(int which) {
+    uint64_t value = 0;
+    bool supported = false;
+    if (!get_feature(susfs_spoof_feature_id(which), &value, &supported)) {
+        return false;
+    }
+    if (!supported) {
+        return false;
+    }
+    return value != 0;
+}

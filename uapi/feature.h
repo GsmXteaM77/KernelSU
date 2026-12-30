@@ -11,6 +11,9 @@ enum ksu_feature_id {
     // 5 was webview_zygote_umount (v3.3.0), keep it unused so stale configs don't apply
     KSU_FEATURE_SHELL_SU_ADB_ONLY = 6,
     KSU_FEATURE_SUSFS = 7,
+    KSU_FEATURE_SUSFS_SPOOF_UNAME = 8,
+    KSU_FEATURE_SUSFS_SPOOF_CMDLINE = 9,
+    KSU_FEATURE_SUSFS_AVC_SPOOF = 10,
 
     KSU_FEATURE_MAX
 };

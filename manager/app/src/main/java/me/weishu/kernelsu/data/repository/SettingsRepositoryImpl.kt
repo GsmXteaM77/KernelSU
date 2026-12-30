@@ -218,6 +218,31 @@ class SettingsRepositoryImpl : SettingsRepository {
 
     override fun setSusfsEnabled(enabled: Boolean): Int = Natives.setSusfsEnabled(enabled)
 
+    // SusFS sub-toggles (PR #20): same supercall feature ioctl as the
+    // main SusFS toggle (Natives), NOT a root shell. The PR Manager
+    // (me.weishu.kernelsu.pr) has no superuser grant of its own, so a
+    // shell silently runs unprivileged and every /proc/susfs_* access
+    // fails; the ioctl path is authorized by manager identity instead.
+    // which: 0 = spoof_uname, 1 = spoof_cmdline, 2 = avc_spoof.
+    private fun susfsSpoofWhich(key: String): Int? = when (key) {
+        "spoof_uname" -> 0
+        "spoof_cmdline" -> 1
+        "avc_spoof" -> 2
+        else -> null
+    }
+
+    override fun getSusfsSpoofStates(): Map<String, Boolean> =
+        listOf("spoof_uname", "spoof_cmdline", "avc_spoof").associateWith { key ->
+            Natives.isSusfsSpoofEnabled(susfsSpoofWhich(key)!!)
+        }
+
+    override fun setSusfsSpoofEnabled(key: String, enabled: Boolean): Boolean {
+        val which = susfsSpoofWhich(key) ?: return false
+        if (Natives.setSusfsSpoofEnabled(which, enabled) != 0) return false
+        // Only report success when the kernel state actually matches.
+        return Natives.isSusfsSpoofEnabled(which) == enabled
+    }
+
     override suspend fun getSulogStatus(): String = getFeatureStatus("sulog")
 
     override suspend fun getSulogPersistValue(): Long? = getFeaturePersistValue("sulog")
