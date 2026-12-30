@@ -157,7 +157,7 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 ## [samsung-v2.8](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.8)
 
-Rilis sebelumnya; lihat riwayat commit dan tag untuk detailnya.
+Rilis sebelumnya; lihat catatan rilis untuk detailnya.
 
 <a id="samsung-v2.7"></a>
 

@@ -30,6 +30,11 @@ Semua fitur baru **default OFF** dan hanya berlaku untuk aplikasi non-root. Root
 - **sus_kstat** — metadata stat palsu yang konsisten untuk path terdaftar.
 - **open_redirect** — aplikasi diarahkan ke berkas target pengganti.
 - **Alias & proc** — perbaikan bind-mount alias, mountpoint, hardlink, serta `/proc/self/mounts` dan `mountinfo`.
+- **Spoof uname** — release/version uname hasil spoof untuk aplikasi; root melihat nilai asli.
+- **Spoof cmdline** — `/proc/cmdline` dan `/proc/bootconfig` aplikasi dinormalisasi (verifiedbootstate=green, device_state=locked, warranty_bit=0).
+- **AVC spoof** — bacaan kmsg aplikasi menyamarkan konteks root pada baris AVC.
+
+Tiga fitur spoof punya toggle sendiri di Manager di bawah toggle SusFS utama, default OFF, dan hanya berlaku saat SusFS utama ON.
 
 ## 📱 Cara pakai
 
@@ -54,7 +59,7 @@ Patch `init_boot`/`boot` lewat Manager seperti KernelSU upstream, lalu flash has
 - Kernel 6.12
 - KMI `android16-6.12`
 - DirtyFrag late-load
-- Soft reboot, SusFS, dan Smart Module Banner terverifikasi
+- Soft reboot, SusFS, Smart Module Banner, dan toggle spoof terverifikasi
 
 ## ⚠️ Catatan
 

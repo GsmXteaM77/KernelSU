@@ -1,9 +1,12 @@
-# Rencana Integrasi SusFS ke KernelSU Samsung (Tahap 1 — Pemetaan)
+# Rencana dan Catatan Integrasi SusFS ke KernelSU Samsung
 
-Tanggal: 2026-12-27. Status: pemetaan saja, belum ada kode diubah, belum push.
+Tanggal mulai: 2026-12-27. Status terkini (2026-12-30): seluruh batch di dokumen ini
+sudah terimplementasi, ter-merge, dan terilis — Batch B/C di samsung-v2.13,
+spoof uname/cmdline + avc_spoof di samsung-v2.16. Bagian-bagian bertanggal di
+bawah adalah catatan historis per tahap; status "DITUNDA"/"belum teruji" di
+bagian lama sudah digantikan bagian Batch C lanjutan di akhir dokumen.
 Target perangkat: Samsung SM-X115, Android 16, kernel 6.12, KMI android16-6.12,
-root late-load sementara (bootloader terkunci), KernelSU Samsung samsung-v2.12,
-Manager 32837.
+root late-load sementara (bootloader terkunci).
 
 ## 1. Struktur kernel/ saat ini
 
@@ -358,7 +361,7 @@ dan perubahan di sana wajib batch tersendiri.
 - Rilis final samsung-v2.13 disiapkan dari hasil terverifikasi di
   atas; spoof uname/cmdline dan avc_spoof ditunda dan tidak termasuk.
 
-## Batch C lanjutan — spoof uname/cmdline + avc_spoof (2026-12-30, implementasi, belum teruji perangkat)
+## Batch C lanjutan — spoof uname/cmdline + avc_spoof (2026-12-30, ter-merge dan terilis samsung-v2.16)
 - Pekerjaan tertunda sejak samsung-v2.13 dilanjutkan atas keputusan
   pengguna. Desain mengikuti pola Batch B/C yang sudah terverifikasi:
   sub-toggle sendiri default OFF, hanya saat SusFS utama ON, hanya
@@ -385,6 +388,11 @@ dan perubahan di sana wajib batch tersendiri.
   dikonsumsi logd/audit netlink tidak ditulis ulang; aplikasi yang
   tidak punya izin baca kmsg tetap tidak bisa membacanya.
   Sub-toggle via /proc/susfs_avc_spoof.
-- Status: implementasi di branch susfs-batch-c-spoof, menunggu CI
-  dan uji perangkat SM-X115; belum diklaim terverifikasi dan belum
-  masuk rilis mana pun.
+- Status akhir: ter-merge ke main lewat PR #20 dan terilis sebagai
+  samsung-v2.16 (2026-12-30). Uji perangkat SM-X115: spoof uname lolos
+  (aplikasi melihat release hasil spoof, root melihat nilai asli); tiga
+  toggle Manager terverifikasi dua arah (ON → ketiganya 1 di kernel,
+  OFF → ketiganya 0). Spoof cmdline tidak terverifikasi dari uid
+  aplikasi karena SELinux perangkat menolak membaca /proc/cmdline dan
+  /proc/bootconfig; avc_spoof aktif dengan batas penyaringan kmsg di
+  atas.
