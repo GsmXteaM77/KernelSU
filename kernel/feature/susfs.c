@@ -1665,8 +1665,7 @@ static char *susfs_replace_all(const char *buf, size_t len, const char *from, co
 /* Apply a chain of replacements; on OOM keep the previous buffer and
  * stop (partial spoof beats failing the open after a match... except
  * the caller treats NULL initial input as an honest error). */
-static char *susfs_apply_replacements(char *buf, size_t *len, const char *const pairs[][2], size_t npairs,
-                                      size_t *hits)
+static char *susfs_apply_replacements(char *buf, size_t *len, const char *const pairs[][2], size_t npairs, size_t *hits)
 {
     size_t i;
 
