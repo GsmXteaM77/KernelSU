@@ -4,7 +4,23 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 ## Belum dirilis
 
+<a id="samsung-v2.17"></a>
+
+## [samsung-v2.17](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.17) — 2026-12-31
+
+### Ditambahkan
+
 - **Penghitung bukti spoof + pemicu selftest** (PR #21): baris status `/proc/susfs_spoof_uname` kini diakhiri `cmdline_hits=N avc_hits=N selftest=none|ok|off|fail`. Root menulis `selftest=1` ke node itu untuk menjalankan jalur snapshot spoof yang sama seperti bacaan uid aplikasi, sehingga spoof cmdline/AVC bisa dibuktikan di SM-X115 walau SELinux menolak bacaan aplikasi ke `/proc/cmdline`.
+
+### Diperbaiki
+
+- Format kode: satu baris kosong ganda di `kernel/feature/susfs.c` dihapus, pemeriksaan ClangFormat kini bersih.
+
+### Diuji
+
+- Uji perangkat Samsung Galaxy Tab A9 4G SM-X115: spoof uname terbukti dari sisi aplikasi (release tampil `6.12.58-android16-6-perf`); spoof cmdline terbukti lewat selftest (`cmdline_hits` naik 0→2 sesudah `selftest=1`).
+- AVC spoof aktif tetapi belum terbukti di perangkat ini: `avc_hits` tetap 0 dan `selftest=fail` karena kmsg SM-X115 tidak memuat konteks root, jadi tidak ada yang perlu disamarkan. Ini batas pembuktian di perangkat ini, bukan bukti fitur gagal.
+- CI hijau 15/15 pada PR #21, termasuk ClangFormat, Build Manager, dan LKM 9 varian KMI.
 
 <a id="samsung-v2.16"></a>
 
