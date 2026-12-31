@@ -1893,7 +1893,6 @@ out_free:
     return true;
 }
 
-
 /* Read a whole proc file into a fresh buffer (caller kvfree()s).
  * Used by the root selftest below; the app path inlines its own
  * read because it must hand the snapshot out as an fd. */
