@@ -2,6 +2,10 @@
 
 Semua perubahan penting fork Samsung ini dicatat di sini.
 
+## Belum dirilis
+
+- **Penghitung bukti spoof + pemicu selftest** (PR #21): baris status `/proc/susfs_spoof_uname` kini diakhiri `cmdline_hits=N avc_hits=N selftest=none|ok|off|fail`. Root menulis `selftest=1` ke node itu untuk menjalankan jalur snapshot spoof yang sama seperti bacaan uid aplikasi, sehingga spoof cmdline/AVC bisa dibuktikan di SM-X115 walau SELinux menolak bacaan aplikasi ke `/proc/cmdline`.
+
 <a id="samsung-v2.16"></a>
 
 ## [samsung-v2.16](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.16) — 2026-12-30
