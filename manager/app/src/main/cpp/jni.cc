@@ -138,22 +138,39 @@ static void fillArrayWithList(JNIEnv *env, jobject list, int *data, int count) {
     }
 }
 
+// Copy a Java string into a fixed-size buffer, rejecting (instead of
+// truncating or overflowing) anything that does not fit with its NUL
+// terminator. GetStringUTFLength counts modified UTF-8 bytes, unlike
+// GetStringLength which counts UTF-16 code units and can undercount.
+static bool copyJString(JNIEnv *env, jstring str, char *dst, size_t dstSize) {
+    if (!str || dstSize == 0) {
+        return false;
+    }
+    jsize len = env->GetStringUTFLength(str);
+    if (len < 0 || static_cast<size_t>(len) >= dstSize) {
+        return false;
+    }
+    const char *chars = env->GetStringUTFChars(str, nullptr);
+    if (!chars) {
+        return false;
+    }
+    memcpy(dst, chars, static_cast<size_t>(len) + 1);
+    env->ReleaseStringUTFChars(str, chars);
+    return true;
+}
+
 extern "C"
 JNIEXPORT jobject JNICALL
 Java_me_weishu_kernelsu_Natives_getAppProfile(JNIEnv *env, jobject, jstring pkg, jint uid) {
-    if (env->GetStringLength(pkg) > KSU_MAX_PACKAGE_NAME) {
+    p_key_t key = {};
+    if (!copyJString(env, pkg, key, sizeof(key))) {
         return nullptr;
     }
-
-    p_key_t key = {};
-    auto cpkg = env->GetStringUTFChars(pkg, nullptr);
-    strcpy(key, cpkg);
-    env->ReleaseStringUTFChars(pkg, cpkg);
 
     app_profile profile = {};
     profile.version = KSU_APP_PROFILE_VER;
 
-    strcpy(profile.key, key);
+    memcpy(profile.key, key, sizeof(profile.key));
     profile.curr_uid = uid;
 
     bool useDefaultProfile = get_app_profile(&profile) != 0;
@@ -263,14 +280,10 @@ Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobjec
     if (!key) {
         return false;
     }
-    if (env->GetStringLength((jstring) key) > KSU_MAX_PACKAGE_NAME) {
+    p_key_t p_key = {};
+    if (!copyJString(env, (jstring) key, p_key, sizeof(p_key))) {
         return false;
     }
-
-    auto cpkg = env->GetStringUTFChars((jstring) key, nullptr);
-    p_key_t p_key = {};
-    strcpy(p_key, cpkg);
-    env->ReleaseStringUTFChars((jstring) key, cpkg);
 
     auto currentUid = env->GetIntField(profile, currentUidField);
 
@@ -285,17 +298,17 @@ Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobjec
     app_profile p = {};
     p.version = KSU_APP_PROFILE_VER;
 
-    strcpy(p.key, p_key);
+    memcpy(p.key, p_key, sizeof(p.key));
     p.allow_su = allowSu;
     p.curr_uid = currentUid;
 
     if (allowSu) {
         p.rp_config.use_default = env->GetBooleanField(profile, rootUseDefaultField);
         auto templateName = env->GetObjectField(profile, rootTemplateField);
-        if (templateName) {
-            auto ctemplateName = env->GetStringUTFChars((jstring) templateName, nullptr);
-            strcpy(p.rp_config.template_name, ctemplateName);
-            env->ReleaseStringUTFChars((jstring) templateName, ctemplateName);
+        if (templateName &&
+            !copyJString(env, (jstring) templateName, p.rp_config.template_name,
+                         sizeof(p.rp_config.template_name))) {
+            return false;
         }
 
         p.rp_config.profile.uid = uid;
@@ -311,9 +324,10 @@ Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobjec
 
         p.rp_config.profile.capabilities.effective = capListToBits(env, capabilities);
 
-        auto cdomain = env->GetStringUTFChars((jstring) domain, nullptr);
-        strcpy(p.rp_config.profile.selinux_domain, cdomain);
-        env->ReleaseStringUTFChars((jstring) domain, cdomain);
+        if (!copyJString(env, (jstring) domain, p.rp_config.profile.selinux_domain,
+                         sizeof(p.rp_config.profile.selinux_domain))) {
+            return false;
+        }
 
         p.rp_config.profile.namespaces = env->GetIntField(profile, namespacesField);
 
