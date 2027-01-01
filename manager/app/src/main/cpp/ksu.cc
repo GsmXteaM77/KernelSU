@@ -53,7 +53,12 @@ static inline int scan_driver_fd() {
         const char *base = strrchr(target, '/');
         base = base ? base + 1 : target;
 
-        if (strcmp(base, kName) == 0) {
+        // The driver fd is an anon-inode, so its /proc/self/fd symlink
+        // target is "anon_inode:[ksu_driver]", never bare "[ksu_driver]".
+        // Match that exact full name (and the bare name as a fallback)
+        // instead of a substring, so "[ksu_driver_su]" cannot match.
+        if (strcmp(target, "anon_inode:[ksu_driver]") == 0 ||
+            strcmp(base, kName) == 0) {
             found = (int)fd_long;
             break;
         }
