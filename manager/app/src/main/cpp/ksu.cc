@@ -53,7 +53,7 @@ static inline int scan_driver_fd() {
         const char *base = strrchr(target, '/');
         base = base ? base + 1 : target;
 
-        if (strstr(base, kName)) {
+        if (strcmp(base, kName) == 0) {
             found = (int)fd_long;
             break;
         }
@@ -291,9 +291,13 @@ int set_susfs_spoof_enabled(int which, bool enabled) {
 }
 
 bool is_susfs_spoof_enabled(int which) {
+    uint32_t feature_id = susfs_spoof_feature_id(which);
+    if (feature_id == 0) {
+        return false;
+    }
     uint64_t value = 0;
     bool supported = false;
-    if (!get_feature(susfs_spoof_feature_id(which), &value, &supported)) {
+    if (!get_feature(feature_id, &value, &supported)) {
         return false;
     }
     if (!supported) {

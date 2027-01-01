@@ -4,8 +4,10 @@ import sys
 from telethon import TelegramClient
 import json
 
-API_ID = 611335
-API_HASH = "d524b414d21f4d37f08684c1df41ac9c"
+# Credentials come from the environment only. Previously committed values
+# must be rotated by the owner; removal does not revoke git-history copies.
+API_ID = os.environ.get("TELEGRAM_API_ID") or os.environ.get("API_ID")
+API_HASH = os.environ.get("TELEGRAM_API_HASH") or os.environ.get("API_HASH")
 
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -16,14 +18,27 @@ VERSION = os.environ.get("VERSION")
 BRANCH = os.environ.get("BRANCH")
 RUN_URL = os.environ.get("RUN_URL")
 
-GITHUB_EVENT = json.loads(os.environ.get("GITHUB_EVENT") or "{}")
+try:
+    GITHUB_EVENT = json.loads(os.environ.get("GITHUB_EVENT") or "{}")
+except (ValueError, TypeError):
+    GITHUB_EVENT = {}
+if not isinstance(GITHUB_EVENT, dict):
+    GITHUB_EVENT = {}
+_head_commit = GITHUB_EVENT.get("head_commit")
+if not isinstance(_head_commit, dict):
+    GITHUB_EVENT.pop("head_commit", None)
+_commits = GITHUB_EVENT.get("commits")
+if not isinstance(_commits, list):
+    GITHUB_EVENT.pop("commits", None)
+else:
+    GITHUB_EVENT["commits"] = [c for c in _commits if isinstance(c, dict)]
 
 if 'commits' in GITHUB_EVENT:
     commits = GITHUB_EVENT['commits']
     commit_message = ''
     i = len(commits)
     for commit in commits[::-1]:
-        msg_line = commit['message'].split('\n')
+        msg_line = str(commit.get('message') or '').split('\n')
         msg = msg_line[0].strip()
         if len(msg_line) > 1:
             msg += ' [..]'
@@ -38,7 +53,7 @@ if 'commits' in GITHUB_EVENT:
         i -= 1
     commit_message = f'```\n{commit_message.strip()}\n```'
 elif 'head_commit' in GITHUB_EVENT:
-    msg = GITHUB_EVENT["head_commit"]["message"]
+    msg = str(GITHUB_EVENT["head_commit"].get("message") or "")
     if len(msg) > 256:
         msg = msg[:253] + '...'
     commit_message = f'```\n{msg.strip()}\n```\n'
@@ -46,10 +61,10 @@ else:
     commit_message = ''
 
 if 'compare' in GITHUB_EVENT:
-    commit_url = GITHUB_EVENT['compare']
+    commit_url = str(GITHUB_EVENT.get('compare') or '')
     commit_line = '[Compare](' + commit_url + ')\n'
 elif 'head_commit' in GITHUB_EVENT:
-    commit_url = GITHUB_EVENT['head_commit']['url']
+    commit_url = str(GITHUB_EVENT['head_commit'].get('url') or '')
     commit_line = '[Commit](' + commit_url + ')\n'
 else:
     commit_line = ''
@@ -81,7 +96,15 @@ def get_caption():
 
 
 def check_environ():
-    global CHAT_ID, MESSAGE_THREAD_ID
+    global CHAT_ID, MESSAGE_THREAD_ID, API_ID
+    if not API_ID or not API_HASH:
+        print("[-] Missing TELEGRAM_API_ID/TELEGRAM_API_HASH environment variables")
+        exit(1)
+    try:
+        API_ID = int(API_ID)
+    except (TypeError, ValueError):
+        print("[-] Invalid TELEGRAM_API_ID")
+        exit(1)
     if BOT_TOKEN is None:
         print("[-] Invalid BOT_TOKEN")
         exit(1)

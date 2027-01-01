@@ -18,6 +18,7 @@ class DataSourceChannel private constructor(
     private val fileChannel: FileChannel?,
     private val startOffset: Long,
     private val totalSize: Long,
+    private val ownsFileChannel: Boolean = true,
 ) : SeekableByteChannel {
 
     constructor(client: OkHttpClient, url: String) : this(client, url, null, 0, fetchTotalSize(client, url))
@@ -43,7 +44,9 @@ class DataSourceChannel private constructor(
     override fun close() {
         open = false
         cache = null
-        fileChannel?.close()
+        // Slices share the parent's file channel; only the owner closes it,
+        // so closing a slice cannot break the parent (or vice versa).
+        if (ownsFileChannel) fileChannel?.close()
     }
 
     override fun read(dst: ByteBuffer): Int {
@@ -85,29 +88,52 @@ class DataSourceChannel private constructor(
     }
 
     fun slice(offset: Long, sliceSize: Long): DataSourceChannel {
-        if (offset == 0L && sliceSize == totalSize) return this
-        if (offset < 0 || sliceSize <= 0 || offset + sliceSize > totalSize) {
+        // Overflow-safe bounds check; never return `this`, because callers
+        // close slices with use{} and must not close the parent channel.
+        if (offset < 0 || sliceSize <= 0 || offset > totalSize || sliceSize > totalSize - offset) {
             throw IllegalArgumentException("Invalid slice parameters")
         }
-        return DataSourceChannel(client, url, fileChannel, startOffset + offset, sliceSize)
+        if (startOffset > Long.MAX_VALUE - offset) {
+            throw IllegalArgumentException("Invalid slice parameters")
+        }
+        return DataSourceChannel(
+            client, url, fileChannel, startOffset + offset, sliceSize,
+            ownsFileChannel = false,
+        )
     }
 
-    /** Reads up to [length] bytes at [position] into a fresh array. */
+    /**
+     * Reads up to [length] bytes at [position] into a fresh array, looping
+     * until the request is filled or EOF; a short array means EOF.
+     */
     fun readFully(position: Long, length: Long): ByteArray? {
-        if (length > Int.MAX_VALUE) return null
+        if (position < 0 || length <= 0 || length > Int.MAX_VALUE) return null
         val buffer = ByteBuffer.allocate(length.toInt())
-        val bytesRead = read(buffer, position)
-        if (bytesRead <= 0) return null
+        var total = 0
+        while (buffer.hasRemaining()) {
+            val bytesRead = read(buffer, position + total)
+            if (bytesRead <= 0) break
+            total += bytesRead
+        }
+        if (total == 0) return null
         buffer.flip()
-        val data = ByteArray(bytesRead)
+        val data = ByteArray(total)
         buffer.get(data)
         return data
     }
 
     fun streamRead(position: Long, length: Long): InputStream {
-        val endPosition = minOf(position + length, totalSize) + startOffset
+        if (!open) throw ClosedChannelException()
+        if (position < 0 || length < 0 || position > totalSize) {
+            throw IllegalArgumentException("Invalid stream range: position=$position length=$length")
+        }
+        if (startOffset > Long.MAX_VALUE - position) {
+            throw IllegalArgumentException("Invalid stream range: position=$position length=$length")
+        }
+        val readLength = minOf(length, totalSize - position)
+        if (readLength == 0L) return java.io.ByteArrayInputStream(ByteArray(0))
         val startPosition = startOffset + position
-        val readLength = endPosition - startPosition
+        val endPosition = startPosition + readLength
 
         if (fileChannel != null) {
             fileChannel.position(startPosition)
@@ -118,18 +144,36 @@ class DataSourceChannel private constructor(
                 .get()
         }
 
+        val httpClient = client ?: throw IOException("No HTTP client for remote channel")
+        val httpUrl = url ?: throw IOException("No URL for remote channel")
         val request = Request.Builder()
-            .url(url!!)
+            .url(httpUrl)
             .header("Accept-Encoding", "identity")
             .header("Range", "bytes=$startPosition-${endPosition - 1}")
             .build()
 
-        val response = client!!.newCall(request).execute()
+        val response = httpClient.newCall(request).execute()
         if (response.code != 206) {
             response.close()
             throw IOException("Unexpected response code ${response.code}")
         }
-        return response.body.byteStream()
+        // The server must return exactly the range we asked for; anything
+        // else would silently shift every subsequent offset.
+        val contentRange = response.header("Content-Range")
+        val match = contentRange?.let { RANGE_CONTENT_RANGE.matchEntire(it.trim()) }
+        val rangeStart = match?.groupValues?.get(1)?.toLongOrNull()
+        val rangeEnd = match?.groupValues?.get(2)?.toLongOrNull()
+        if (rangeStart != startPosition || rangeEnd != endPosition - 1) {
+            response.close()
+            throw IOException("Unexpected Content-Range: $contentRange")
+        }
+        // Bound the body so a server ignoring the range end cannot stream
+        // unbounded data into callers; closing it closes the response body.
+        return BoundedInputStream.builder()
+            .setInputStream(response.body.byteStream())
+            .setMaxCount(readLength)
+            .setPropagateClose(true)
+            .get()
     }
 
     private fun handleLargeRead(dst: ByteBuffer, position: Long): Int {
@@ -167,6 +211,7 @@ class DataSourceChannel private constructor(
         val maxEnd = minOf(cacheStart + cacheSize, totalSize)
         val start = maxOf(0L, maxEnd - cacheSize)
 
+        if (maxEnd <= start) throw IOException("Failed to fill cache.")
         val buffer = ByteBuffer.allocate((maxEnd - start).toInt())
         val bytesRead = readDirectly(buffer, start)
         if (bytesRead != buffer.capacity()) {
@@ -214,6 +259,7 @@ class DataSourceChannel private constructor(
         private const val SEQ_READ_THRESHOLD = 1024
         private const val DIRECT_READ_THRESHOLD = 512 * 1024
         private val SIZE_CONTENT_RANGE = Regex("bytes 0-0/(\\d+)", RegexOption.IGNORE_CASE)
+        private val RANGE_CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(?:\\d+|\\*)", RegexOption.IGNORE_CASE)
 
         private fun fetchTotalSize(client: OkHttpClient, url: String): Long {
             val request = Request.Builder()

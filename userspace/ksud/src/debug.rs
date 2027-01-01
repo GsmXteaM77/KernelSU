@@ -31,6 +31,7 @@ fn set_kernel_param(appid: u32) -> Result<()> {
 }
 
 fn get_pkg_appid(pkg: &str) -> Result<u32> {
+    crate::utils::validate_package_name(pkg)?;
     // stat /data/data/<pkg>
     let uid = rustix::fs::stat(format!("/data/data/{pkg}"))
         .with_context(|| format!("stat /data/data/{pkg}"))?

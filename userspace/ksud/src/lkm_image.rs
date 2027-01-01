@@ -29,6 +29,11 @@ const CAPSULE_ALIGNMENT: usize = 4096;
 const CAPSULE_HEADER_SIZE: usize = 112;
 /// Upper bound of the module params string, excluding the NUL terminator
 const MAX_MODULE_PARAMS_SIZE: usize = 4096;
+/// Upper bound of the ARM64 Image `image_size` header field. Real GKI
+/// images (including BSS) are a few tens of MiB; without a bound a crafted
+/// header makes the injector resize its buffer to the claimed size
+/// (multi-GiB allocation / abort) even for a tiny input file.
+const MAX_ARM64_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
 const CAPSULE_FLAG_SHN_ABS_FIXUPS: u64 = 1;
 const EM_AARCH64: u16 = 183;
 const ET_REL: u16 = 1;
@@ -1038,6 +1043,10 @@ fn parse_arm64_image_size(image: &[u8]) -> Result<usize> {
     ensure!(
         image_size != 0,
         "ARM64 Image header has image_size=0; unsupported input"
+    );
+    ensure!(
+        image_size <= MAX_ARM64_IMAGE_SIZE,
+        "ARM64 Image image_size=0x{image_size:x} exceeds the {MAX_ARM64_IMAGE_SIZE}-byte limit; unsupported input"
     );
     usize::try_from(image_size).context("ARM64 Image image_size does not fit this host")
 }

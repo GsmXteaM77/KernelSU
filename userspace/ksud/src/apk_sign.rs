@@ -66,7 +66,7 @@ pub fn get_apk_signature(apk: &str) -> Result<(u32, String)> {
 
     loop {
         let mut id = [0u8; 4];
-        let mut offset = 4u32;
+        let mut offset = 4u64;
 
         f.read_exact(&mut size8)?; // sequence length
         if size8 == size_of_block {
@@ -87,9 +87,9 @@ pub fn get_apk_signature(apk: &str) -> Result<(u32, String)> {
         }
 
         let seq_len = u64::from_le_bytes(size8);
-        ensure!(seq_len >= u64::from(offset), "invalid signing block entry");
+        ensure!(seq_len >= offset, "invalid signing block entry");
         f.seek(SeekFrom::Current(
-            i64::try_from(seq_len - u64::from(offset))
+            i64::try_from(seq_len - offset)
                 .map_err(|_| anyhow::anyhow!("signing block entry too large"))?,
         ))?;
     }
@@ -104,27 +104,27 @@ pub fn get_apk_signature(apk: &str) -> Result<(u32, String)> {
 fn calc_cert_sha256(
     f: &mut std::fs::File,
     size4: &mut [u8; 4],
-    offset: &mut u32,
+    offset: &mut u64,
 ) -> Result<(u32, String)> {
     f.read_exact(size4)?; // signer-sequence length
     f.read_exact(size4)?; // signer length
     f.read_exact(size4)?; // signed data length
-    *offset += 0x4 * 3;
+    *offset = offset.checked_add(0x4 * 3).ok_or_else(|| anyhow::anyhow!("signing block offset overflow"))?;
 
     f.read_exact(size4)?; // digests-sequence length
     let pos = u32::from_le_bytes(*size4); // skip digests
     f.seek(SeekFrom::Current(i64::from(pos)))?;
-    *offset += 0x4 + pos;
+    *offset = offset.checked_add(0x4 + u64::from(pos)).ok_or_else(|| anyhow::anyhow!("signing block offset overflow"))?;
 
     f.read_exact(size4)?; // certificates length
     f.read_exact(size4)?; // certificate length
-    *offset += 0x4 * 2;
+    *offset = offset.checked_add(0x4 * 2).ok_or_else(|| anyhow::anyhow!("signing block offset overflow"))?;
 
     let cert_len = u32::from_le_bytes(*size4);
     ensure!(cert_len <= 1024 * 1024, "certificate too large");
     let mut cert: Vec<u8> = vec![0; cert_len as usize];
     f.read_exact(&mut cert)?;
-    *offset += cert_len;
+    *offset = offset.checked_add(u64::from(cert_len)).ok_or_else(|| anyhow::anyhow!("signing block offset overflow"))?;
 
     Ok((cert_len, sha256::digest(&cert)))
 }

@@ -82,63 +82,146 @@ Java_me_weishu_kernelsu_Natives_isPrBuild(JNIEnv *env, jclass clazz) {
 }
 
 static void fillIntArray(JNIEnv *env, jobject list, int *data, int count) {
+    if (!list || !data || count < 0) {
+        return;
+    }
     auto cls = env->GetObjectClass(list);
+    if (!cls) {
+        return;
+    }
     auto add = env->GetMethodID(cls, "add", "(Ljava/lang/Object;)Z");
     auto integerCls = env->FindClass("java/lang/Integer");
+    if (!add || !integerCls) {
+        env->DeleteLocalRef(cls);
+        if (integerCls) env->DeleteLocalRef(integerCls);
+        return;
+    }
     auto constructor = env->GetMethodID(integerCls, "<init>", "(I)V");
+    if (!constructor) {
+        env->DeleteLocalRef(cls);
+        env->DeleteLocalRef(integerCls);
+        return;
+    }
     for (int i = 0; i < count; ++i) {
         auto integer = env->NewObject(integerCls, constructor, data[i]);
+        if (!integer) {
+            break;
+        }
         env->CallBooleanMethod(list, add, integer);
+        env->DeleteLocalRef(integer);
+        if (env->ExceptionCheck()) {
+            break;
+        }
     }
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(integerCls);
 }
 
 static void addIntToList(JNIEnv *env, jobject list, int ele) {
+    if (!list) {
+        return;
+    }
     auto cls = env->GetObjectClass(list);
+    if (!cls) {
+        return;
+    }
     auto add = env->GetMethodID(cls, "add", "(Ljava/lang/Object;)Z");
     auto integerCls = env->FindClass("java/lang/Integer");
+    if (!add || !integerCls) {
+        env->DeleteLocalRef(cls);
+        if (integerCls) env->DeleteLocalRef(integerCls);
+        return;
+    }
     auto constructor = env->GetMethodID(integerCls, "<init>", "(I)V");
-    auto integer = env->NewObject(integerCls, constructor, ele);
-    env->CallBooleanMethod(list, add, integer);
+    if (constructor) {
+        auto integer = env->NewObject(integerCls, constructor, ele);
+        if (integer) {
+            env->CallBooleanMethod(list, add, integer);
+            env->DeleteLocalRef(integer);
+        }
+    }
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(integerCls);
 }
 
 static uint64_t capListToBits(JNIEnv *env, jobject list) {
-    auto cls = env->GetObjectClass(list);
-    auto get = env->GetMethodID(cls, "get", "(I)Ljava/lang/Object;");
-    auto size = env->GetMethodID(cls, "size", "()I");
-    auto listSize = env->CallIntMethod(list, size);
-    auto integerCls = env->FindClass("java/lang/Integer");
-    auto intValue = env->GetMethodID(integerCls, "intValue", "()I");
-    uint64_t result = 0;
-    if (listSize < 0 || listSize > CAP_LAST_CAP + 1) {
+    if (!list) {
         return 0;
     }
-    for (int i = 0; i < listSize; ++i) {
-        auto integer = env->CallObjectMethod(list, get, i);
-        if (!integer) {
-            continue;
-        }
-        int data = env->CallIntMethod(integer, intValue);
-        env->DeleteLocalRef(integer);
+    auto cls = env->GetObjectClass(list);
+    if (!cls) {
+        return 0;
+    }
+    auto get = env->GetMethodID(cls, "get", "(I)Ljava/lang/Object;");
+    auto size = env->GetMethodID(cls, "size", "()I");
+    auto integerCls = env->FindClass("java/lang/Integer");
+    if (!get || !size || !integerCls) {
+        env->DeleteLocalRef(cls);
+        if (integerCls) env->DeleteLocalRef(integerCls);
+        return 0;
+    }
+    auto intValue = env->GetMethodID(integerCls, "intValue", "()I");
+    if (!intValue) {
+        env->DeleteLocalRef(cls);
+        env->DeleteLocalRef(integerCls);
+        return 0;
+    }
+    auto listSize = env->CallIntMethod(list, size);
+    uint64_t result = 0;
+    if (listSize >= 0 && listSize <= CAP_LAST_CAP + 1) {
+        for (int i = 0; i < listSize; ++i) {
+            auto integer = env->CallObjectMethod(list, get, i);
+            if (!integer) {
+                continue;
+            }
+            int data = env->CallIntMethod(integer, intValue);
+            env->DeleteLocalRef(integer);
 
-        if (cap_valid(data)) {
-            result |= (1ULL << data);
+            if (cap_valid(data)) {
+                result |= (1ULL << data);
+            }
         }
     }
-
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(integerCls);
     return result;
 }
 
 static int getListSize(JNIEnv *env, jobject list) {
+    if (!list) {
+        return -1;
+    }
     auto cls = env->GetObjectClass(list);
+    if (!cls) {
+        return -1;
+    }
     auto size = env->GetMethodID(cls, "size", "()I");
-    return env->CallIntMethod(list, size);
+    int result = size ? env->CallIntMethod(list, size) : -1;
+    env->DeleteLocalRef(cls);
+    return result;
 }
 
 static void fillArrayWithList(JNIEnv *env, jobject list, int *data, int count) {
+    if (!list || !data || count < 0) {
+        return;
+    }
     auto cls = env->GetObjectClass(list);
+    if (!cls) {
+        return;
+    }
     auto get = env->GetMethodID(cls, "get", "(I)Ljava/lang/Object;");
     auto integerCls = env->FindClass("java/lang/Integer");
+    if (!get || !integerCls) {
+        env->DeleteLocalRef(cls);
+        if (integerCls) env->DeleteLocalRef(integerCls);
+        return;
+    }
     auto intValue = env->GetMethodID(integerCls, "intValue", "()I");
+    if (!intValue) {
+        env->DeleteLocalRef(cls);
+        env->DeleteLocalRef(integerCls);
+        return;
+    }
     for (int i = 0; i < count; ++i) {
         auto integer = env->CallObjectMethod(list, get, i);
         data[i] = integer ? env->CallIntMethod(integer, intValue) : 0;
@@ -146,6 +229,8 @@ static void fillArrayWithList(JNIEnv *env, jobject list, int *data, int count) {
             env->DeleteLocalRef(integer);
         }
     }
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(integerCls);
 }
 
 // Copy a Java string into a fixed-size buffer, rejecting (instead of
@@ -185,9 +270,27 @@ Java_me_weishu_kernelsu_Natives_getAppProfile(JNIEnv *env, jobject, jstring pkg,
 
     bool useDefaultProfile = get_app_profile(&profile) != 0;
 
+    // Kernel-provided strings may fill their buffers completely; force
+    // NUL termination before any strlen/NewStringUTF use.
+    profile.key[sizeof(profile.key) - 1] = '\0';
+    profile.rp_config.template_name[sizeof(profile.rp_config.template_name) - 1] = '\0';
+    profile.rp_config.profile.selinux_domain[
+        sizeof(profile.rp_config.profile.selinux_domain) - 1] = '\0';
+
     auto cls = env->FindClass("me/weishu/kernelsu/Natives$Profile");
+    if (!cls) {
+        return nullptr;
+    }
     auto constructor = env->GetMethodID(cls, "<init>", "()V");
+    if (!constructor) {
+        env->DeleteLocalRef(cls);
+        return nullptr;
+    }
     auto obj = env->NewObject(cls, constructor);
+    if (!obj) {
+        env->DeleteLocalRef(cls);
+        return nullptr;
+    }
     auto keyField = env->GetFieldID(cls, "name", "Ljava/lang/String;");
     auto currentUidField = env->GetFieldID(cls, "currentUid", "I");
     auto allowSuField = env->GetFieldID(cls, "allowSu", "Z");
@@ -205,6 +308,16 @@ Java_me_weishu_kernelsu_Natives_getAppProfile(JNIEnv *env, jobject, jstring pkg,
 
     auto nonRootUseDefaultField = env->GetFieldID(cls, "nonRootUseDefault", "Z");
     auto umountModulesField = env->GetFieldID(cls, "umountModules", "Z");
+
+    if (!keyField || !currentUidField || !allowSuField || !rootUseDefaultField ||
+        !rootTemplateField || !uidField || !gidField || !groupsField ||
+        !capabilitiesField || !domainField || !namespacesField || !flagsField ||
+        !nonRootUseDefaultField || !umountModulesField) {
+        env->DeleteLocalRef(obj);
+        env->DeleteLocalRef(cls);
+        return nullptr;
+    }
+    env->DeleteLocalRef(cls);
 
     env->SetObjectField(obj, keyField, env->NewStringUTF(profile.key));
     env->SetIntField(obj, currentUidField, profile.curr_uid);
@@ -236,17 +349,27 @@ Java_me_weishu_kernelsu_Natives_getAppProfile(JNIEnv *env, jobject, jstring pkg,
 
         jobject groupList = env->GetObjectField(obj, groupsField);
         int groupCount = profile.rp_config.profile.groups_count;
+        if (groupCount < 0) {
+            LOGD("kernel group count negative: %d???", groupCount);
+            groupCount = 0;
+        }
         if (groupCount > KSU_MAX_GROUPS) {
             LOGD("kernel group count too large: %d???", groupCount);
             groupCount = KSU_MAX_GROUPS;
         }
-        fillIntArray(env, groupList, profile.rp_config.profile.groups, groupCount);
+        if (groupList) {
+            fillIntArray(env, groupList, profile.rp_config.profile.groups, groupCount);
+            env->DeleteLocalRef(groupList);
+        }
 
         jobject capList = env->GetObjectField(obj, capabilitiesField);
-        for (int i = 0; i <= CAP_LAST_CAP; i++) {
-            if (profile.rp_config.profile.capabilities.effective & (1ULL << i)) {
-                addIntToList(env, capList, i);
+        if (capList) {
+            for (int i = 0; i <= CAP_LAST_CAP; i++) {
+                if (profile.rp_config.profile.capabilities.effective & (1ULL << i)) {
+                    addIntToList(env, capList, i);
+                }
             }
+            env->DeleteLocalRef(capList);
         }
 
         env->SetObjectField(obj, domainField,
@@ -270,6 +393,9 @@ Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobjec
         return false;
     }
     auto cls = env->FindClass("me/weishu/kernelsu/Natives$Profile");
+    if (!cls) {
+        return false;
+    }
 
     auto keyField = env->GetFieldID(cls, "name", "Ljava/lang/String;");
     auto currentUidField = env->GetFieldID(cls, "currentUid", "I");
@@ -288,6 +414,15 @@ Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobjec
 
     auto nonRootUseDefaultField = env->GetFieldID(cls, "nonRootUseDefault", "Z");
     auto umountModulesField = env->GetFieldID(cls, "umountModules", "Z");
+
+    if (!keyField || !currentUidField || !allowSuField || !rootUseDefaultField ||
+        !rootTemplateField || !uidField || !gidField || !groupsField ||
+        !capabilitiesField || !domainField || !namespacesField || !flagsField ||
+        !nonRootUseDefaultField || !umountModulesField) {
+        env->DeleteLocalRef(cls);
+        return false;
+    }
+    env->DeleteLocalRef(cls);
 
     auto key = env->GetObjectField(profile, keyField);
     if (!key) {
@@ -328,8 +463,8 @@ Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobjec
         p.rp_config.profile.gid = gid;
 
         int groups_count = getListSize(env, groups);
-        if (groups_count > KSU_MAX_GROUPS) {
-            LOGD("groups count too large: %d", groups_count);
+        if (groups_count < 0 || groups_count > KSU_MAX_GROUPS) {
+            LOGD("groups count invalid: %d", groups_count);
             return false;
         }
         p.rp_config.profile.groups_count = groups_count;

@@ -675,7 +675,17 @@ pub fn run() -> Result<()> {
             if post_magica {
                 info!("Restoring adb properties (post-magica cleanup)...");
                 if let Err(e) = crate::magica::disable_adb_root() {
+                    // Leaving adb root/tcp enabled is a security problem;
+                    // surface it instead of reporting plain success.
                     error!("disable adb root failed: {e}");
+                    return match result {
+                        Ok(()) => Err(e.context(
+                            "late-load succeeded but restoring adb properties failed; adb root may still be enabled",
+                        )),
+                        Err(late_load_err) => Err(late_load_err.context(format!(
+                            "also failed to restore adb properties: {e:#}"
+                        ))),
+                    };
                 }
             }
             result

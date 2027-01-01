@@ -204,9 +204,12 @@ static int kernel_adb_root_feature_get(u64 *value)
 static int kernel_adb_root_feature_set(u64 value)
 {
     bool enable = value != 0;
-    if (enable) {
+    /* static_key_enable/disable are refcounted: only transition, so a
+     * repeated set of the same value cannot unbalance the count and
+     * leave the feature stuck on (or drive it below zero). */
+    if (enable && !static_key_enabled(&ksu_adb_root)) {
         static_key_enable(&ksu_adb_root.key);
-    } else {
+    } else if (!enable && static_key_enabled(&ksu_adb_root)) {
         static_key_disable(&ksu_adb_root.key);
     }
     pr_info("adb_root: set to %d\n", enable);

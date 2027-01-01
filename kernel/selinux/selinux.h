@@ -32,6 +32,14 @@ bool is_init(const struct cred *cred);
 
 bool is_adbd(const struct cred *cred);
 
+/* Non-sleeping SID extraction for atomic/RCU contexts; the is_sid_*()
+ * checks below may sleep (secctx fallback) and need sleepable context. */
+u32 ksu_cred_sid(const struct cred *cred);
+
+bool is_sid_ksu_domain(u32 sid);
+
+bool is_sid_adbd(u32 sid);
+
 void apply_kernelsu_rules();
 
 int handle_sepolicy(void __user *user_data, u64 data_len);

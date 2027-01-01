@@ -61,10 +61,22 @@ struct Status {
 }
 
 const fn round_up(size: u64) -> u64 {
-    size.div_ceil(BLOCK) * BLOCK
+    // Saturating: a crafted huge (sparse) file must report as needing more
+    // than the budget, never wrap around to a small usage.
+    size.div_ceil(BLOCK).saturating_mul(BLOCK)
 }
 
-fn scan(root: &Path, rel: &Path, out: &mut Vec<Entry>) -> Result<()> {
+/// Bounds for one module's preinit dir. The total size is already limited
+/// by LIMIT_TOTAL, but that is only checked after scanning, so the scan
+/// itself needs limits against pathological trees (deep nesting would
+/// also overflow the stack through recursion).
+const MAX_ENTRIES: usize = 4096;
+const MAX_DEPTH: usize = 32;
+
+fn scan(root: &Path, rel: &Path, depth: usize, out: &mut Vec<Entry>) -> Result<()> {
+    if depth > MAX_DEPTH {
+        bail!("preinit directory nested too deeply: {}", rel.display());
+    }
     let dir = root.join(rel);
     let mut entries: Vec<_> = fs::read_dir(&dir)
         .with_context(|| format!("Failed to read {}", dir.display()))?
@@ -72,7 +84,19 @@ fn scan(root: &Path, rel: &Path, out: &mut Vec<Entry>) -> Result<()> {
         .collect();
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
-        let rel = rel.join(entry.file_name());
+        if out.len() >= MAX_ENTRIES {
+            bail!("too many files in preinit directory (max {MAX_ENTRIES})");
+        }
+        // Names land in the tab-separated manifest; reject names that
+        // would corrupt it or cannot be represented.
+        let file_name = entry.file_name();
+        let Some(file_name_str) = file_name.to_str() else {
+            bail!("unsupported non-UTF-8 file name in preinit directory");
+        };
+        if file_name_str.contains(['\t', '\n', '\r']) {
+            bail!("unsupported file name in preinit directory: {file_name_str:?}");
+        }
+        let rel = rel.join(&file_name);
         let meta = entry.metadata()?;
         let file_type = meta.file_type();
         if !file_type.is_dir() && !file_type.is_file() {
@@ -86,7 +110,7 @@ fn scan(root: &Path, rel: &Path, out: &mut Vec<Entry>) -> Result<()> {
             mode: meta.mode() & 0o7777,
         });
         if file_type.is_dir() {
-            scan(root, &rel, out)?;
+            scan(root, &rel, depth + 1, out)?;
         }
     }
     Ok(())
@@ -94,26 +118,24 @@ fn scan(root: &Path, rel: &Path, out: &mut Vec<Entry>) -> Result<()> {
 
 /// Space the copy will take, the module dir itself included.
 fn usage(entries: &[Entry]) -> u64 {
-    BLOCK
-        + entries
-            .iter()
-            .map(|e| if e.is_dir { BLOCK } else { round_up(e.size) })
-            .sum::<u64>()
+    entries.iter().fold(BLOCK, |total, e| {
+        total.saturating_add(if e.is_dir { BLOCK } else { round_up(e.size) })
+    })
 }
 
 /// Space currently allocated under `path`.
-fn disk_usage(path: &Path) -> u64 {
+fn disk_usage(path: &Path, depth: usize) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
-    let mut total = meta.blocks() * 512;
-    if meta.is_dir()
+    let mut total = meta.blocks().saturating_mul(512);
+    if depth <= MAX_DEPTH
+        && meta.is_dir()
         && let Ok(entries) = fs::read_dir(path)
     {
-        total += entries
-            .flatten()
-            .map(|e| disk_usage(&e.path()))
-            .sum::<u64>();
+        total = entries.flatten().fold(total, |total, e| {
+            total.saturating_add(disk_usage(&e.path(), depth + 1))
+        });
     }
     total
 }
@@ -121,7 +143,7 @@ fn disk_usage(path: &Path) -> u64 {
 fn available(path: &Path) -> Result<u64> {
     let st = rustix::fs::statvfs(path)
         .with_context(|| format!("Failed to statvfs {}", path.display()))?;
-    Ok(st.f_bavail * st.f_frsize)
+    Ok(st.f_bavail.saturating_mul(st.f_frsize))
 }
 
 /// The runner refuses anything that is not owned by root or is writable by group/other.
@@ -157,8 +179,26 @@ fn install(preinit_dir: &Path, id: &str, src: &Path, entries: &[Entry], con: &st
             fs::create_dir(&to).with_context(|| format!("Failed to create {}", to.display()))?;
         } else {
             let from = src.join(&entry.rel);
-            fs::copy(&from, &to).with_context(|| format!("Failed to copy {}", from.display()))?;
-            File::open(&to)?.sync_all()?;
+            // Copy exactly the scanned size: a file that grew after the
+            // scan (or was swapped) must not blow the /metadata budget
+            // that was computed from the scan.
+            let mut source = File::open(&from)
+                .with_context(|| format!("Failed to open {}", from.display()))?;
+            let mut dest = File::create(&to)
+                .with_context(|| format!("Failed to create {}", to.display()))?;
+            let copied = std::io::copy(
+                &mut std::io::Read::by_ref(&mut source).take(entry.size.saturating_add(1)),
+                &mut dest,
+            )
+            .with_context(|| format!("Failed to copy {}", from.display()))?;
+            if copied != entry.size {
+                bail!(
+                    "preinit file {} changed size during sync ({copied} != {})",
+                    from.display(),
+                    entry.size
+                );
+            }
+            dest.sync_all()?;
         }
         secure(&to, entry.mode, con)?;
     }
@@ -187,7 +227,7 @@ fn install(preinit_dir: &Path, id: &str, src: &Path, entries: &[Entry], con: &st
 /// files (chmod, chcon) changes their ctime but must not count as new content.
 fn same_copy(dst: &Path, src: &Path, entries: &[Entry]) -> bool {
     let mut existing = Vec::new();
-    if scan(dst, Path::new(""), &mut existing).is_err() || existing.len() != entries.len() {
+    if scan(dst, Path::new(""), 0, &mut existing).is_err() || existing.len() != entries.len() {
         return false;
     }
     entries.iter().zip(&existing).all(|(want, have)| {
@@ -299,7 +339,7 @@ pub fn sync(
         }
         let mut entries = Vec::new();
         let scanned = if src.join(defs::PREINIT_CONF).is_file() {
-            scan(&src, Path::new(""), &mut entries)
+            scan(&src, Path::new(""), 0, &mut entries)
         } else {
             Err(anyhow::anyhow!("{} not found", defs::PREINIT_CONF))
         };
@@ -363,14 +403,14 @@ fn sync_candidates(
     let old_manifest = read_manifest(&manifest_path);
 
     // Pick the modules that fit, counting every existing copy as free
-    let free = available(ksu_dir)? + disk_usage(&preinit_dir);
+    let free = available(ksu_dir)?.saturating_add(disk_usage(&preinit_dir, 0));
     let budget = LIMIT_TOTAL.min(free.saturating_sub(RESERVE));
     // preinit/ itself and the manifest
     let mut used = 2 * BLOCK;
     let mut fit = Vec::new();
     for (id, src, entries) in candidates {
         let need = usage(entries);
-        if used + need > budget {
+        if need > budget.saturating_sub(used) {
             info!(
                 "preinit: {id} needs {need} bytes, {} left",
                 budget.saturating_sub(used)
@@ -382,7 +422,7 @@ fn sync_candidates(
             });
             continue;
         }
-        used += need;
+        used = used.saturating_add(need);
         fit.push((id, src, entries, need));
     }
 
@@ -400,12 +440,12 @@ fn sync_candidates(
         if !unchanged {
             // The budget counts the old copy as free, but install() writes the new one first:
             // drop the old copy when both would cut into the reserve.
-            if available(ksu_dir)? < need + RESERVE && dst.exists() {
+            if available(ksu_dir)? < need.saturating_add(RESERVE) && dst.exists() {
                 remove_entry(&dst);
                 *changed = true;
             }
             let avail = available(ksu_dir)?;
-            if avail < need + RESERVE {
+            if avail < need.saturating_add(RESERVE) {
                 status.push(Status {
                     id: id.clone(),
                     state: STATE_NO_SPACE,

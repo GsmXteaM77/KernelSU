@@ -52,6 +52,10 @@ int ksu_uid_policy_get_snapshot(void __user *arg)
 
     /* The profile table has at most U16_MAX entries. Bound user allocations. */
     capacity = min_t(u32, cmd.capacity, U16_MAX);
+    /* The snapshot writer uses cmd.capacity as its write bound, so the
+     * clamped value must be what it sees; otherwise the allocation
+     * bound and the write bound disagree if the table cap ever moves. */
+    cmd.capacity = capacity;
     if (capacity) {
         entries = kvmalloc_array(capacity, sizeof(*entries), GFP_KERNEL);
         if (!entries)

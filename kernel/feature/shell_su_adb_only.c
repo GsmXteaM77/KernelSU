@@ -24,21 +24,27 @@ static DEFINE_STATIC_KEY_FALSE(ksu_shell_su_adb_only);
 static bool has_trusted_ancestor(void)
 {
     struct task_struct *t;
+    u32 sids[MAX_ANCESTOR_DEPTH];
     int depth = 0;
-    bool found = false;
+    int i;
 
+    /*
+     * Only collect ancestor SIDs under RCU. is_adbd()/is_task_ksu_domain()
+     * may sleep in their secctx fallback (before cache_sid() or if SID
+     * caching failed), so the comparisons run after rcu_read_unlock().
+     */
     rcu_read_lock();
     // Stop at init: orphans reparented to it are not attached to a session any more
     for (t = current; t->pid > 1 && depth < MAX_ANCESTOR_DEPTH; t = rcu_dereference(t->real_parent), depth++) {
-        const struct cred *cred = __task_cred(t);
-        if (is_adbd(cred) || is_task_ksu_domain(cred)) {
-            found = true;
-            break;
-        }
+        sids[depth] = ksu_cred_sid(__task_cred(t));
     }
     rcu_read_unlock();
 
-    return found;
+    for (i = 0; i < depth; i++) {
+        if (is_sid_adbd(sids[i]) || is_sid_ksu_domain(sids[i]))
+            return true;
+    }
+    return false;
 }
 
 bool ksu_shell_su_allowed_for_current(void)
@@ -59,9 +65,12 @@ static int shell_su_adb_only_feature_get(u64 *value)
 static int shell_su_adb_only_feature_set(u64 value)
 {
     bool enable = value != 0;
-    if (enable) {
+    /* static_key_enable/disable are refcounted: only transition, so a
+     * repeated set of the same value cannot unbalance the count and
+     * leave the feature stuck on (or drive it below zero). */
+    if (enable && !static_key_enabled(&ksu_shell_su_adb_only)) {
         static_key_enable(&ksu_shell_su_adb_only.key);
-    } else {
+    } else if (!enable && static_key_enabled(&ksu_shell_su_adb_only)) {
         static_key_disable(&ksu_shell_su_adb_only.key);
     }
     pr_info("shell_su_adb_only: set to %d\n", enable);

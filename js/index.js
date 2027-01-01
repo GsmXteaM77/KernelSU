@@ -3,30 +3,63 @@ function getUniqueCallbackName(prefix) {
   return `${prefix}_callback_${Date.now()}_${callbackCounter++}`;
 }
 
+function validTimeout(options) {
+  const timeout = options && options.timeout;
+  return typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
+    ? timeout
+    : 0;
+}
+
 export function exec(command, options) {
   if (typeof options === "undefined") {
     options = {};
   }
 
   return new Promise((resolve, reject) => {
+    if (typeof command !== "string" || command.length === 0) {
+      reject(new TypeError("exec: command must be a non-empty string"));
+      return;
+    }
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+      reject(new TypeError("exec: options must be an object"));
+      return;
+    }
     // Generate a unique callback function name
     const callbackFuncName = getUniqueCallbackName("exec");
+    let settled = false;
+    let timer = null;
+
+    function cleanup() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      delete window[callbackFuncName];
+    }
+
+    function settle(fn, value) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    }
 
     // Define the success callback function
     window[callbackFuncName] = (errno, stdout, stderr) => {
-      resolve({ errno, stdout, stderr });
-      cleanup(callbackFuncName);
+      settle(resolve, { errno, stdout, stderr });
     };
 
-    function cleanup(successName) {
-      delete window[successName];
+    const timeout = validTimeout(options);
+    if (timeout > 0) {
+      timer = setTimeout(() => {
+        settle(reject, new Error(`exec: timed out after ${timeout}ms`));
+      }, timeout);
     }
 
     try {
       ksu.exec(command, JSON.stringify(options), callbackFuncName);
     } catch (error) {
-      reject(error);
-      cleanup(callbackFuncName);
+      settle(reject, error);
     }
   });
 }
@@ -77,21 +110,53 @@ function Stdio() {
         args = [];
     }
     
-    if (typeof options === "undefined") {
+    if (typeof options === "undefined" || options === null) {
       options = {};
     }
-  
+
     const child = new ChildProcess();
     const childCallbackName = getUniqueCallbackName("spawn");
     window[childCallbackName] = child;
-  
-    function cleanup(name) {
-      delete window[name];
+    let finished = false;
+    let timer = null;
+
+    function cleanup() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      delete window[childCallbackName];
+    }
+
+    function fail(error) {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      // Defer so callers can attach an "error" listener after spawn()
+      // returns; a synchronous emit would be lost.
+      setTimeout(() => child.emit("error", error), 0);
     }
 
     child.on("exit", code => {
-        cleanup(childCallbackName);
+        finished = true;
+        cleanup();
     });
+
+    if (typeof command !== "string" || command.length === 0) {
+      fail(new TypeError("spawn: command must be a non-empty string"));
+      return child;
+    }
+    if (typeof options !== "object" || Array.isArray(options)) {
+      fail(new TypeError("spawn: options must be an object"));
+      return child;
+    }
+
+    const timeout = validTimeout(options);
+    if (timeout > 0) {
+      timer = setTimeout(() => {
+        fail(new Error(`spawn: timed out after ${timeout}ms`));
+      }, timeout);
+    }
 
     try {
       ksu.spawn(
@@ -101,8 +166,7 @@ function Stdio() {
         childCallbackName
       );
     } catch (error) {
-      child.emit("error", error);
-      cleanup(childCallbackName);
+      fail(error);
     }
     return child;
   }
@@ -142,11 +206,25 @@ export function getPackagesInfo(packages) {
   }
 }
 
-const pmSupported = typeof ksu !== "undefined" && typeof ksu.pm === "function";
+function lazySupport(name) {
+  try {
+    return typeof ksu !== "undefined" && typeof ksu[name] === "function";
+  } catch (error) {
+    return false;
+  }
+}
+
+function lazyVersion(name) {
+  try {
+    return lazySupport(name) ? ksu[name]().version() : 0;
+  } catch (error) {
+    return 0;
+  }
+}
 
 export const pm = {
-  support: pmSupported,
-  version: pmSupported ? ksu.pm().version() : 0,
+  get support() { return lazySupport("pm"); },
+  get version() { return lazyVersion("pm"); },
   listPackages(type) {
     try {
       return JSON.parse(ksu.pm().listPackages(type));
@@ -170,11 +248,9 @@ export function exit() {
   ksu.exit();
 }
 
-const ioSupported = typeof ksu !== "undefined" && typeof ksu.io === "function";
-
 export const io = {
-  support: ioSupported,
-  version: ioSupported ? ksu.io().version() : 0,
+  get support() { return lazySupport("io"); },
+  get version() { return lazyVersion("io"); },
 
   File(path) {
     const impl = ksu.io().File(path);

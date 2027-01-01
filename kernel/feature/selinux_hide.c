@@ -690,7 +690,19 @@ static ssize_t my_sel_read_sidtab_hash_stats(struct file *filp, char __user *buf
 }
 
 static DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
+/* static_key_disable() is refcounted; second_stage and post_fs_data
+ * both try to turn the late-init key off, so track whether it is
+ * still on instead of disabling twice (count underflow/WARN). */
+static bool fake_status_initialize_key_on;
 static struct page *fake_status = NULL;
+
+static void fake_status_disable_initialize_key(void)
+{
+    if (fake_status_initialize_key_on) {
+        fake_status_initialize_key_on = false;
+        static_key_disable(&fake_status_initialize_key.key);
+    }
+}
 
 static void initialize_fake_status()
 {
@@ -1032,7 +1044,7 @@ void ksu_selinux_hide_handle_second_stage()
     initialize_fake_status();
     // https://github.com/torvalds/linux/blame/e8c2f9fdadee7cbc75134dc463c1e0d856d6e5c7/security/selinux/selinuxfs.c#L2014
     if (fake_status) {
-        static_key_disable(&fake_status_initialize_key.key);
+        fake_status_disable_initialize_key();
     } else {
         pr_warn("selinux_hide: fake status need late initialization\n");
     }
@@ -1041,7 +1053,7 @@ void ksu_selinux_hide_handle_second_stage()
 void ksu_selinux_hide_handle_post_fs_data()
 {
     if (fake_status) {
-        static_key_disable(&fake_status_initialize_key.key);
+        fake_status_disable_initialize_key();
     } else {
         // Boot may still be permissive here, so initialize_fake_status()
         // skipped the capture.  Keep the late-init key enabled so the
@@ -1106,6 +1118,7 @@ void __init ksu_selinux_hide_init()
         initialize_fake_status();
     } else {
         static_key_enable(&fake_status_initialize_key.key);
+        fake_status_initialize_key_on = true;
     }
     hook_selinux_status_open();
 }

@@ -92,8 +92,14 @@ int ksu_syscall_table_hook(int nr, sys_call_ptr_t fn, sys_call_ptr_t *old)
     }
 
     int ret = patch_syscall_table(nr, fn);
-    if (ret && old)
-        *old = NULL;
+    if (ret) {
+        // Nothing was installed; drop the tracking entry we just added
+        // instead of leaking a slot and misreporting the hook as live.
+        if (!found)
+            hooked_entries[i] = hooked_entries[--hooked_count];
+        if (old)
+            *old = NULL;
+    }
 
     mutex_unlock(&hooked_entries_lock);
     return ret;
@@ -102,7 +108,7 @@ int ksu_syscall_table_hook(int nr, sys_call_ptr_t fn, sys_call_ptr_t *old)
 // Restore syscall_table[nr] to its original value and remove from tracking list.
 void ksu_syscall_table_unhook(int nr)
 {
-    int i;
+    int i, ret;
 
     if (ksu_syscall_table == NULL)
         return;
@@ -113,7 +119,14 @@ void ksu_syscall_table_unhook(int nr)
 
     for (i = 0; i < hooked_count; i++) {
         if (hooked_entries[i].nr == nr) {
-            patch_syscall_table(nr, hooked_entries[i].orig);
+            ret = patch_syscall_table(nr, hooked_entries[i].orig);
+            if (ret) {
+                // Keep the entry so a later unhook/exit can retry the
+                // restore; dropping it would strand the hook.
+                pr_err("unhook syscall %d failed (%d), keeping tracking entry\n", nr, ret);
+                mutex_unlock(&hooked_entries_lock);
+                return;
+            }
             // Remove entry by swapping with last
             hooked_entries[i] = hooked_entries[--hooked_count];
             mutex_unlock(&hooked_entries_lock);
@@ -341,8 +354,11 @@ void __init __nocfi ksu_syscall_hook_init(void)
         return;
     }
 
+    if (ksu_syscall_table_hook(ni_slot, (sys_call_ptr_t)ksu_syscall_dispatcher, NULL)) {
+        pr_err("failed to install dispatcher at slot %d\n", ni_slot);
+        return;
+    }
     ksu_dispatcher_nr = ni_slot;
-    ksu_syscall_table_hook(ksu_dispatcher_nr, (sys_call_ptr_t)ksu_syscall_dispatcher, NULL);
     pr_info("dispatcher installed at slot %d\n", ksu_dispatcher_nr);
 }
 
@@ -377,16 +393,25 @@ void __exit ksu_syscall_hook_exit(void)
     // First, restore all patched syscall table entries while the dispatcher
     // and hook table are still intact, so in-flight syscalls see valid state.
     mutex_lock(&hooked_entries_lock);
-    for (i = 0; i < hooked_count; i++) {
-        int nr = hooked_entries[i].nr;
-        sys_call_ptr_t orig = hooked_entries[i].orig;
+    {
+        int kept = 0;
 
-        pr_info("restore syscall %d to 0x%lx\n", nr, (unsigned long)orig);
-        if (ksu_patch_text(&ksu_syscall_table[nr], &orig, sizeof(orig), KSU_PATCH_TEXT_FLUSH_DCACHE)) {
-            pr_err("restore syscall %d failed\n", nr);
+        for (i = 0; i < hooked_count; i++) {
+            int nr = hooked_entries[i].nr;
+            sys_call_ptr_t orig = hooked_entries[i].orig;
+
+            pr_info("restore syscall %d to 0x%lx\n", nr, (unsigned long)orig);
+            if (ksu_patch_text(&ksu_syscall_table[nr], &orig, sizeof(orig), KSU_PATCH_TEXT_FLUSH_DCACHE)) {
+                // Keep the tracking entry: the hook is still installed
+                // and dropping the record would lose the only way back.
+                pr_err("restore syscall %d failed, keeping tracking entry\n", nr);
+                hooked_entries[kept++] = hooked_entries[i];
+            }
         }
+        hooked_count = kept;
+        if (kept)
+            pr_err("%d syscall hook(s) could not be restored\n", kept);
     }
-    hooked_count = 0;
     mutex_unlock(&hooked_entries_lock);
 
 clear_state:
@@ -397,7 +422,8 @@ clear_state:
     memset(syscall_hooks, 0, sizeof(syscall_hooks));
     ksu_dispatcher_nr = -1;
 
-    pr_info("all syscall hooks restored\n");
+    if (!hooked_count)
+        pr_info("all syscall hooks restored\n");
 }
 
 #endif /* __x86_64__ */

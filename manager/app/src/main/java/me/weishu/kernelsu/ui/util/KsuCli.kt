@@ -115,14 +115,15 @@ fun execKsud(args: String, newShell: Boolean = false, globalMnt: Boolean = false
 suspend fun getFeatureStatus(feature: String): String = withContext(Dispatchers.IO) {
     val shell = getRootShell()
     val out = shell.newJob()
-        .add("${getKsuDaemonPath()} feature check $feature").to(ArrayList<String>(), null).exec().out
+        .add("${getKsuDaemonPath()} feature check ${feature.shellQuote()}").to(ArrayList<String>(), null).exec().out
     out.firstOrNull()?.trim().orEmpty()
 }
 
-suspend fun getFeaturePersistValue(feature: String): Long? = readFeatureValue("--config $feature")
+suspend fun getFeaturePersistValue(feature: String): Long? =
+    readFeatureValue("--config ${feature.shellQuote()}")
 
 // Current value in kernel
-suspend fun getFeatureValue(feature: String): Long? = readFeatureValue(feature)
+suspend fun getFeatureValue(feature: String): Long? = readFeatureValue(feature.shellQuote())
 
 private suspend fun readFeatureValue(args: String): Long? = withContext(Dispatchers.IO) {
     val shell = getRootShell()
@@ -135,7 +136,11 @@ private suspend fun readFeatureValue(args: String): Long? = withContext(Dispatch
 fun install() {
     val start = SystemClock.elapsedRealtime()
     val libadbroot = File(ksuApp.applicationInfo.nativeLibraryDir, "libadbroot.so").absolutePath
-    val result = execKsud("install --libadbroot $libadbroot --data-path ${ksuApp.applicationInfo.deviceProtectedDataDir}", true)
+    val result = execKsud(
+        "install --libadbroot ${libadbroot.shellQuote()} " +
+            "--data-path ${ksuApp.applicationInfo.deviceProtectedDataDir.shellQuote()}",
+        true,
+    )
     Log.w(TAG, "install result: $result, cost: ${SystemClock.elapsedRealtime() - start}ms")
 }
 
@@ -241,7 +246,7 @@ fun flashModule(
             onStderr(message)
             return FlashResult(1, message, false)
         }
-        val cmd = "module install ${file.absolutePath}"
+        val cmd = "module install ${file.absolutePath.shellQuote()}"
         val result = flashWithIO("${getKsuDaemonPath()} $cmd", onStdout, onStderr)
         Log.i("KernelSU", "install module $uri result: $result")
         return FlashResult(result, result.isSuccess && moduleNeedsReboot(file))
@@ -265,7 +270,10 @@ private fun moduleNeedsReboot(zip: File): Boolean {
     if (id == null || !MODULE_ID_REGEX.matches(id)) return true
     val dir = "/data/adb/modules/$id"
     // Any failure to check counts as needing a reboot
-    return !ShellUtils.fastCmdResult(getRootShell(), "[ -d $dir ] && [ ! -e $dir/update ]")
+    return !ShellUtils.fastCmdResult(
+        getRootShell(),
+        "[ -d ${dir.shellQuote()} ] && [ ! -e ${"$dir/update".shellQuote()} ]",
+    )
 }
 
 fun runModuleAction(
@@ -288,7 +296,7 @@ fun runModuleAction(
     }
 
     val result = withNewRootShell(true) {
-        newJob().add("${getKsuDaemonPath()} module action '$moduleId'")
+        newJob().add("${getKsuDaemonPath()} module action ${moduleId.shellQuote()}")
             .to(stdoutCallback, stderrCallback).exec()
     }
 
@@ -338,7 +346,10 @@ fun restoreBoot(
 fun uninstallPermanently(
     onStdout: (String) -> Unit, onStderr: (String) -> Unit
 ): FlashResult {
-    val result = flashWithIO("${getKsuDaemonPath()} uninstall --package-name ${BuildConfig.APPLICATION_ID}", onStdout, onStderr)
+    val result = flashWithIO(
+        "${getKsuDaemonPath()} uninstall --package-name ${BuildConfig.APPLICATION_ID.shellQuote()}",
+        onStdout, onStderr,
+    )
     return FlashResult(result)
 }
 
@@ -354,14 +365,48 @@ sealed class LkmSelection : Parcelable {
     data object KmiNone : LkmSelection()
 }
 
+private const val MAX_LKM_FILE_SIZE = 128L * 1024 * 1024
+private const val MAX_BOOT_IMAGE_SIZE = 1024L * 1024 * 1024
+
+/**
+ * Copies [input] to [file] with a hard size cap; on any failure the
+ * partial file is deleted and the exception rethrown.
+ */
+@Throws(IOException::class)
+private fun copyCapped(input: java.io.InputStream, file: File, maxBytes: Long) {
+    try {
+        input.use { stream ->
+            file.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw IOException("File too large: exceeds $maxBytes bytes")
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
+        }
+    } catch (e: Exception) {
+        file.delete()
+        throw e
+    }
+}
+
 private fun writeLkmFile(lkm: LkmSelection): File? {
     if (lkm !is LkmSelection.LkmUri) return null
     val file = File(ksuApp.cacheDir, "kernelsu-tmp-lkm.ko")
     val input = ksuApp.contentResolver.openInputStream(lkm.uri) ?: return null
-    input.use { stream ->
-        file.outputStream().use { output -> stream.copyTo(output) }
+    return try {
+        copyCapped(input, file, MAX_LKM_FILE_SIZE)
+        file
+    } catch (e: Exception) {
+        Log.w(TAG, "writeLkmFile failed: ${e.message}")
+        null
     }
-    return file
 }
 
 private fun bootPatchFlags(
@@ -388,10 +433,14 @@ fun installBoot(
     val resolver = ksuApp.contentResolver
 
     val bootFile = bootUri?.let { uri ->
-        resolver.openInputStream(uri)?.use { input ->
-            val bootFile = File(ksuApp.cacheDir, "boot.img")
-            bootFile.outputStream().use { output -> input.copyTo(output) }
-            bootFile
+        val input = resolver.openInputStream(uri) ?: return@let null
+        val target = File(ksuApp.cacheDir, "boot.img")
+        try {
+            copyCapped(input, target, MAX_BOOT_IMAGE_SIZE)
+            target
+        } catch (e: Exception) {
+            Log.w(TAG, "reading boot image failed: ${e.message}")
+            null
         }
     }
 
@@ -407,7 +456,7 @@ fun installBoot(
         // no boot.img, use -f to flash
         " -f"
     } else {
-        " -b ${bootFile.absolutePath}"
+        " -b ${bootFile.absolutePath.shellQuote()}"
     }
     cmd += bootPatchFlags(allowShell, enableAdb, forceBackup)
 
@@ -416,20 +465,26 @@ fun installBoot(
     }
 
     val lkmFile = writeLkmFile(lkm)
+    if (lkm is LkmSelection.LkmUri && lkmFile == null) {
+        bootFile?.delete()
+        val message = "! Failed to read LKM file"
+        onStderr(message)
+        return FlashResult(1, message, false)
+    }
     if (lkmFile != null) {
-        cmd += " -m ${lkmFile.absolutePath}"
+        cmd += " -m ${lkmFile.absolutePath.shellQuote()}"
     } else if (lkm is LkmSelection.KmiString) {
-        cmd += " --kmi ${lkm.value}"
+        cmd += " --kmi ${lkm.value.shellQuote()}"
     }
 
     if (bootFile != null) {
         val downloadsDir =
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        cmd += " -o $downloadsDir"
+        cmd += " -o ${downloadsDir.absolutePath.shellQuote()}"
     }
 
     partition?.let { part ->
-        cmd += " --partition $part"
+        cmd += " --partition ${part.shellQuote()}"
     }
 
     val result = flashWithIO("${getKsuDaemonPath()} $cmd", onStdout, onStderr)
@@ -460,33 +515,36 @@ fun downloadBoot(
     var probedKmi: String? = null
     try {
         onStdout("- Downloading and extracting boot image")
-        val channel = DataSourceChannel(newDownloadClient(), url)
-        val magic = readMagic(channel)
-        val image = ExtractImage(bootFile, onStdout)
-        // Extract the KMI here while the payload is open. ZipFile closes the
-        // channel it is built on, so probe on a separate channel.
-        val probeChannel = DataSourceChannel(newDownloadClient(), url)
-        probedKmi = try {
-            if (magic == "CrAU") {
-                ExtractImage.probePayload(
-                    probeChannel,
-                    withKmi = lkm is LkmSelection.KmiNone,
-                    onProgress = onStdout,
-                ).kmi
-            } else {
-                ExtractImage.probe(
-                    probeChannel,
-                    withKmi = lkm is LkmSelection.KmiNone,
-                    onProgress = onStdout,
-                ).kmi
+        // use{} guarantees the channel is closed on every path, including
+        // raw payloads where no ZipFile takes ownership of it.
+        DataSourceChannel(newDownloadClient(), url).use { channel ->
+            val magic = readMagic(channel)
+            val image = ExtractImage(bootFile, onStdout)
+            // Extract the KMI here while the payload is open. ZipFile closes the
+            // channel it is built on, so probe on a separate channel.
+            val probeChannel = DataSourceChannel(newDownloadClient(), url)
+            probedKmi = try {
+                if (magic == "CrAU") {
+                    ExtractImage.probePayload(
+                        probeChannel,
+                        withKmi = lkm is LkmSelection.KmiNone,
+                        onProgress = onStdout,
+                    ).kmi
+                } else {
+                    ExtractImage.probe(
+                        probeChannel,
+                        withKmi = lkm is LkmSelection.KmiNone,
+                        onProgress = onStdout,
+                    ).kmi
+                }
+            } finally {
+                probeChannel.close()
             }
-        } finally {
-            probeChannel.close()
-        }
-        if (magic == "CrAU") {
-            image.consumePayload(channel, partition)
-        } else {
-            image.consume(channel, partition)
+            if (magic == "CrAU") {
+                image.consumePayload(channel, partition)
+            } else {
+                image.consume(channel, partition)
+            }
         }
     } catch (e: Exception) {
         bootFile.delete()
@@ -508,21 +566,25 @@ fun downloadBoot(
         return FlashResult(-1, "Failed to determine KMI from the package", false)
     }
 
-    var cmd = "${getKsuDaemonPath()} boot-patch -b ${bootFile.absolutePath}"
+    var cmd = "${getKsuDaemonPath()} boot-patch -b ${bootFile.absolutePath.shellQuote()}"
     cmd += bootPatchFlags(allowShell, enableAdb, forceBackup)
 
     val lkmFile = writeLkmFile(lkm)
-    if (lkmFile != null) {
-        cmd += " -m ${lkmFile.absolutePath}"
-    } else if (lkm is LkmSelection.KmiString) {
-        cmd += " --kmi ${lkm.value}"
+    if (lkm is LkmSelection.LkmUri && lkmFile == null) {
+        bootFile.delete()
+        return FlashResult(-1, "Failed to read LKM file", false)
     }
-    if (autoKmi != null) cmd += " --kmi $autoKmi"
-    cmd += " --partition $partition"
+    if (lkmFile != null) {
+        cmd += " -m ${lkmFile.absolutePath.shellQuote()}"
+    } else if (lkm is LkmSelection.KmiString) {
+        cmd += " --kmi ${lkm.value.shellQuote()}"
+    }
+    if (autoKmi != null) cmd += " --kmi ${autoKmi.shellQuote()}"
+    cmd += " --partition ${partition.shellQuote()}"
     // ksud defaults to cwd, which is read-only in the su session; use Downloads.
     val downloadsDir =
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-    cmd += " -o $downloadsDir"
+    cmd += " -o ${downloadsDir.absolutePath.shellQuote()}"
 
     val stdoutCallback: CallbackList<String?> = object : CallbackList<String?>() {
         override fun onAddElement(s: String?) {
@@ -543,19 +605,20 @@ fun downloadBoot(
 
 suspend fun probeRemoteBootPartitions(url: String): ProbeResult = withContext(Dispatchers.IO) {
     Log.d(TAG, "probe start: $url")
-    val channel = DataSourceChannel(newDownloadClient(), url)
-    Log.d(TAG, "probe connected, size=${channel.size()}")
-    val magic = readMagic(channel)
-    Log.d(TAG, "probe magic: $magic")
-    // Only list the partitions here; the KMI is extracted later when the
-    // payload is downloaded for patching.
-    val result = if (magic == "CrAU") {
-        ExtractImage.probePayload(channel, withKmi = false)
-    } else {
-        ExtractImage.probe(channel, withKmi = false)
+    DataSourceChannel(newDownloadClient(), url).use { channel ->
+        Log.d(TAG, "probe connected, size=${channel.size()}")
+        val magic = readMagic(channel)
+        Log.d(TAG, "probe magic: $magic")
+        // Only list the partitions here; the KMI is extracted later when the
+        // payload is downloaded for patching.
+        val result = if (magic == "CrAU") {
+            ExtractImage.probePayload(channel, withKmi = false)
+        } else {
+            ExtractImage.probe(channel, withKmi = false)
+        }
+        Log.d(TAG, "probe partitions: ${result.partitions}")
+        result
     }
-    Log.d(TAG, "probe partitions: ${result.partitions}")
-    result
 }
 
 private fun newDownloadClient(): OkHttpClient {
@@ -568,9 +631,14 @@ private fun newDownloadClient(): OkHttpClient {
 
 private fun readMagic(channel: DataSourceChannel): String {
     val buffer = ByteBuffer.allocate(4)
-    channel.read(buffer)
+    var total = 0
+    while (buffer.hasRemaining()) {
+        val read = channel.read(buffer)
+        if (read < 0) break
+        total += read
+    }
     channel.position(0)
-    return String(buffer.array(), StandardCharsets.ISO_8859_1)
+    return String(buffer.array(), 0, total, StandardCharsets.ISO_8859_1)
 }
 
 fun reboot(reason: String = "") {
@@ -583,7 +651,8 @@ fun reboot(reason: String = "") {
         // KEYCODE_POWER = 26, hide incorrect "Factory data reset" message
         ShellUtils.fastCmd(shell, "/system/bin/input keyevent 26")
     }
-    ShellUtils.fastCmd(shell, "/system/bin/svc power reboot $reason || /system/bin/reboot $reason")
+    val reasonArg = if (reason.isBlank()) "" else " ${reason.shellQuote()}"
+    ShellUtils.fastCmd(shell, "/system/bin/svc power reboot$reasonArg || /system/bin/reboot$reasonArg")
 }
 
 fun rootAvailable(): Boolean {
@@ -694,7 +763,7 @@ fun deleteAppProfileTemplate(id: String): Boolean {
 fun forceStopApp(packageName: String, userId: Int? = null) {
     val shell = getRootShell()
     val userArg = userId?.let { " --user $it" } ?: ""
-    val result = shell.newJob().add("am force-stop$userArg $packageName").exec()
+    val result = shell.newJob().add("am force-stop$userArg ${packageName.shellQuote()}").exec()
     Log.i(TAG, "force stop $packageName result: $result")
 }
 
@@ -703,7 +772,7 @@ fun launchApp(packageName: String, userId: Int? = null) {
     val userArg = userId?.let { " --user $it" } ?: ""
     val result =
         shell.newJob()
-            .add("cmd package resolve-activity --brief$userArg $packageName | tail -n 1 | xargs cmd activity start-activity$userArg -n")
+            .add("cmd package resolve-activity --brief$userArg ${packageName.shellQuote()} | tail -n 1 | xargs cmd activity start-activity$userArg -n")
             .exec()
     Log.i(TAG, "launch $packageName result: $result")
 }

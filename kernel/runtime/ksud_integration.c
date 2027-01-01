@@ -623,7 +623,9 @@ static long ksu_sys_fstat(const struct pt_regs *regs)
         return -ENOSYS;
     ret = orig_sys_fstat(regs);
 
-    if (is_rc) {
+    /* On fstat failure the user buffer was not written; reading and
+     * rewriting st_size in it would operate on uninitialized memory. */
+    if (is_rc && ret == 0) {
         void __user *st_size_ptr = statbuf + offsetof(struct stat, st_size);
         long size, new_size;
         size_t extra = ksu_rc_len + module_rc_len;

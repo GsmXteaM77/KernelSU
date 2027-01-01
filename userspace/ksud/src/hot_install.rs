@@ -146,9 +146,20 @@ fn swap(module_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Try to apply the staged module right away. Returns false if the caller should fall back to
-/// the regular update-on-reboot path.
-pub fn apply(module_id: &str, is_metamodule: bool, request: &Request) -> bool {
+/// Outcome of a hot install attempt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Module is live and everything requested succeeded.
+    Applied,
+    /// Module dir is live, but sepolicy and/or the run script failed, so
+    /// it may not be fully in effect until a reboot.
+    AppliedWithErrors,
+    /// Not applied; caller should fall back to update-on-reboot.
+    Skipped,
+}
+
+/// Try to apply the staged module right away.
+pub fn apply(module_id: &str, is_metamodule: bool, request: &Request) -> Outcome {
     println!("- Hot install requested");
 
     let run_script = match check(module_id, is_metamodule, request)
@@ -158,17 +169,21 @@ pub fn apply(module_id: &str, is_metamodule: bool, request: &Request) -> bool {
         Err(e) => {
             println!("- Hot install skipped: {e:#}");
             println!("- Reboot to apply the module");
-            return false;
+            return Outcome::Skipped;
         }
     };
     info!("Module {module_id} hot installed");
 
+    let mut had_errors = false;
     let live_dir = Path::new(defs::MODULE_DIR).join(module_id);
 
     // Rules are additive, so loading the new ones now is safe; stale ones go away on reboot
     let rule_file = live_dir.join("sepolicy.rule");
-    if rule_file.exists() && sepolicy::apply_file(&rule_file).is_err() {
-        println!("! Failed to apply sepolicy.rule");
+    if rule_file.exists()
+        && let Err(e) = sepolicy::apply_file(&rule_file)
+    {
+        println!("! Failed to apply sepolicy.rule: {e:#}");
+        had_errors = true;
     }
 
     if !live_dir.join("skip_mount").exists()
@@ -188,12 +203,14 @@ pub fn apply(module_id: &str, is_metamodule: bool, request: &Request) -> bool {
         // init's, so mounts made by the script must land there too
         if let Err(e) = switch_mnt_ns(1) {
             warn!("Failed to switch to init mount namespace: {e}");
+            println!("! Failed to switch to init mount namespace: {e:#}");
+            had_errors = true;
         }
         println!("- Running {}", script.display());
         let deadline = Instant::now() + defs::HOT_INSTALL_SCRIPT_TIMEOUT;
         let result = exec_script_with(
             live_dir.join(script),
-            ScriptWait::Until(deadline),
+            ScriptWait::UntilChecked(deadline),
             |command| {
                 // Output goes to the installer's pipe, which the manager closes once the install
                 // ends; ignore SIGPIPE so background processes started here keep running
@@ -208,10 +225,15 @@ pub fn apply(module_id: &str, is_metamodule: bool, request: &Request) -> bool {
         );
         if let Err(e) = result {
             println!("! {e:#}");
+            had_errors = true;
         }
     }
 
-    true
+    if had_errors {
+        Outcome::AppliedWithErrors
+    } else {
+        Outcome::Applied
+    }
 }
 
 /// Drop module dirs replaced during a previous boot.

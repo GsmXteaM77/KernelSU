@@ -29,7 +29,7 @@ mod android {
     use regex_lite::Regex;
     use rustix::process::getuid;
     use std::fs::{File, OpenOptions};
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -128,16 +128,21 @@ mod android {
         Ok(base16ct::lower::encode_string(&result))
     }
 
-    fn find_backup_location(sha1: &String) -> Result<(File, String)> {
+    /// Open a temporary file next to the final backup path. The backup is
+    /// only renamed over `target` once the copy is complete and synced, so a
+    /// failed copy cannot truncate a previously good backup of the same
+    /// image. Returns (temp file, temp path, final path).
+    fn find_backup_location(sha1: &str) -> Result<(File, String, String)> {
         let filename = format!("{KSU_BACKUP_FILE_PREFIX}{sha1}");
         let target = format!("{KSU_BACKUP_DIR}{filename}");
-        if let Ok(target_file) = OpenOptions::new()
+        let temp = format!("{target}.tmp.{}", std::process::id());
+        if let Ok(temp_file) = OpenOptions::new()
             .create(true)
             .truncate(true)
             .write(true)
-            .open(&target)
+            .open(&temp)
         {
-            return Ok((target_file, target));
+            return Ok((temp_file, temp, target));
         }
 
         // We have no permission to access /data/adb
@@ -149,21 +154,24 @@ mod android {
         std::fs::remove_dir_all(&backup_dir).ok();
         std::fs::create_dir(&backup_dir)?;
         let backup_file = format!("{backup_dir}/{filename}");
+        let temp = format!("{backup_file}.tmp.{}", std::process::id());
         if let Ok(file) = OpenOptions::new()
             .create(true)
             .truncate(true)
             .write(true)
-            .open(&backup_file)
+            .open(&temp)
         {
-            return Ok((file, backup_file));
+            return Ok((file, temp, backup_file));
         }
 
         bail!("Both /data/adb/ksu and {backup_dir} are not accessible!")
     }
 
     pub(super) fn do_backup(cpio: &mut Cpio, image: &Path) -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+
         let sha1 = calculate_sha1(image)?;
-        let (mut target_file, target) = find_backup_location(&sha1)?;
+        let (mut target_file, temp, target) = find_backup_location(&sha1)?;
         println!("- Backup stock boot image");
         let mut source = OpenOptions::new()
             .create(false)
@@ -172,9 +180,37 @@ mod android {
             .write(false)
             .open(image)?;
 
-        // Use io::copy instead of fs::copy to allow copy block device
-        std::io::copy(&mut source, &mut target_file)
-            .with_context(|| format!("failed to backup to {target}"))?;
+        let copy_result = (|| -> Result<()> {
+            // Expected size when seekable (regular file or block device);
+            // a short copy must not be treated as a usable stock backup.
+            let expected = source.seek(SeekFrom::End(0)).ok().filter(|size| *size > 0);
+            source.seek(SeekFrom::Start(0))?;
+            // Use io::copy instead of fs::copy to allow copy block device
+            let copied = std::io::copy(&mut source, &mut target_file)
+                .with_context(|| format!("failed to backup to {target}"))?;
+            if let Some(expected) = expected {
+                ensure!(
+                    copied == expected,
+                    "short backup copy to {target}: {copied} of {expected} bytes"
+                );
+            }
+            target_file
+                .sync_all()
+                .with_context(|| format!("failed to sync backup {target}"))?;
+            drop(target_file);
+            std::fs::rename(&temp, &target)
+                .with_context(|| format!("failed to move backup into place at {target}"))?;
+            if let Some(parent) = Path::new(&target).parent()
+                && let Ok(dir) = File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
+            Ok(())
+        })();
+        if let Err(e) = copy_result {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
 
         let backup_file = CpioEntry::regular(0o755, Box::new(sha1));
         cpio.add(BACKUP_FILENAME, backup_file)?;
@@ -212,6 +248,24 @@ mod android {
             .create(false)
             .open(partition)
             .with_context(|| format!("open {partition}"))?;
+        // Refuse an image larger than the target before writing anything:
+        // discovering ENOSPC midway would leave a partially flashed,
+        // unbootable partition. Seeking to the end reports the size of
+        // both regular files and block devices.
+        let partition_size = blk
+            .seek(SeekFrom::End(0))
+            .with_context(|| format!("seek end of {partition}"))?;
+        blk.seek(SeekFrom::Start(0))
+            .with_context(|| format!("seek start of {partition}"))?;
+        ensure!(
+            partition_size > 0,
+            "cannot determine size of {partition}, refusing to flash"
+        );
+        ensure!(
+            u64::try_from(data.len()).is_ok_and(|len| len <= partition_size),
+            "image ({} bytes) is larger than {partition} ({partition_size} bytes), refusing to flash",
+            data.len()
+        );
         unsafe {
             const BLKROSET: i32 = libc::_IO(0x12, 93);
             let mut val: libc::c_int = 0;
@@ -331,9 +385,11 @@ pub use android::*;
 
 fn map_file(file: &Path) -> Result<Mmap> {
     let mut f = File::open(file).with_context(|| format!("open {}", file.display()))?;
-    let len = f
-        .seek(SeekFrom::End(0))
-        .with_context(|| format!("seek end of {}", file.display()))? as usize;
+    let len = usize::try_from(
+        f.seek(SeekFrom::End(0))
+            .with_context(|| format!("seek end of {}", file.display()))?,
+    )
+    .with_context(|| format!("{} is too large to map", file.display()))?;
     let mmap = unsafe { MmapOptions::new().len(len).map(&f)? };
     Ok(mmap)
 }
@@ -864,11 +920,13 @@ pub fn patch(args: BootPatchArgs) -> Result<()> {
             cpio.add("init", CpioEntry::regular(0o755, ksu_init))?;
             cpio.add("kernelsu.ko", CpioEntry::regular(0o755, kernelsu_ko))?;
 
+            // A backup was explicitly requested, or flashing a not yet
+            // patched image needs one to be able to restore stock. If it
+            // fails, abort instead of flashing without a way back.
             #[cfg(target_os = "android")]
-            if (backup || (!is_kernelsu_patched && flash))
-                && let Err(e) = do_backup(&mut cpio, &boot_image_file)
-            {
-                println!("- Backup stock image failed: {e:?}");
+            if backup || (!is_kernelsu_patched && flash) {
+                do_backup(&mut cpio, &boot_image_file)
+                    .context("Backup stock image failed, aborting before flash")?;
             }
         }
 
@@ -1069,21 +1127,30 @@ pub fn restore(args: BootRestoreArgs) -> Result<()> {
 
     #[cfg(target_os = "android")]
     let mut stock_boot: Option<PathBuf> = None;
+    // SHA1 of the backup actually used, for cleaning up older backups only
+    // after the restore has succeeded (see below).
+    #[cfg(target_os = "android")]
+    let mut used_backup_sha: Option<String> = None;
 
     #[cfg(target_os = "android")]
     if let Some(backup_file) = cpio.entry_by_name(BACKUP_FILENAME) {
         let sha = String::from_utf8(backup_file.data().unwrap_or_default().to_vec())?;
         let sha = sha.trim();
-        let backup_path =
-            PathBuf::from(KSU_BACKUP_DIR).join(format!("{KSU_BACKUP_FILE_PREFIX}{sha}"));
-        if backup_path.is_file() {
-            println!("- Using backup file {}", backup_path.display());
-            stock_boot = Some(backup_path);
+        // The sha comes from the (untrusted) boot image ramdisk. Only a
+        // plain 40-char hex SHA1 may become a file name; anything else
+        // (e.g. containing '/') must not escape the backup directory.
+        if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let backup_path =
+                PathBuf::from(KSU_BACKUP_DIR).join(format!("{KSU_BACKUP_FILE_PREFIX}{sha}"));
+            if backup_path.is_file() {
+                println!("- Using backup file {}", backup_path.display());
+                stock_boot = Some(backup_path);
+                used_backup_sha = Some(sha.to_owned());
+            } else {
+                println!("- Warning: no backup {} found!", backup_path.display());
+            }
         } else {
-            println!("- Warning: no backup {} found!", backup_path.display());
-        }
-        if let Err(e) = clean_backup(sha) {
-            println!("- Warning: Cleanup backup image failed: {e}");
+            println!("- Warning: invalid backup sha1 in boot image, ignoring backup info");
         }
     } else {
         println!("- Backup info is absent!");
@@ -1139,6 +1206,18 @@ pub fn restore(args: BootRestoreArgs) -> Result<()> {
         std::fs::write(&output_image, &new_boot_bytes).context("copy out new boot failed")?;
         println!("- Output file is written to");
         println!("- {}", output_image.display().to_string().trim_matches('"'));
+    }
+
+    // Only now that flashing/writing the restored image has succeeded may
+    // older backups be dropped. Cleaning up earlier (or when no backup was
+    // used at all) could delete the only stock image before a restore that
+    // then fails.
+    #[cfg(target_os = "android")]
+    if stock_source.is_some()
+        && let Some(sha) = &used_backup_sha
+        && let Err(e) = clean_backup(sha)
+    {
+        println!("- Warning: Cleanup backup image failed: {e}");
     }
 
     println!("- Done!");

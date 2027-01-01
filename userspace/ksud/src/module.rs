@@ -187,6 +187,10 @@ pub enum ScriptWait {
     NoWait,
     Forever,
     Until(Instant),
+    /// Like `Until`, but a non-zero exit or a timeout is an error instead
+    /// of being silently treated as success. For callers that report the
+    /// script result to the user (hot install).
+    UntilChecked(Instant),
 }
 
 struct SigchldBlock {
@@ -209,12 +213,15 @@ impl SigchldBlock {
         Ok(Self { set, previous })
     }
 
-    fn wait_until(&self, pid: libc::pid_t, deadline: Instant) -> std::io::Result<bool> {
+    /// Wait until `pid` exits or the deadline passes. Returns the raw
+    /// wait status when the process was reaped, None on timeout.
+    fn wait_until(&self, pid: libc::pid_t, deadline: Instant) -> std::io::Result<Option<i32>> {
         loop {
             // Only reap the script being waited for. Other children can also send SIGCHLD.
-            let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+            let mut status: libc::c_int = 0;
+            let result = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
             if result == pid {
-                return Ok(true);
+                return Ok(Some(status));
             }
             if result < 0 {
                 let error = std::io::Error::last_os_error();
@@ -226,7 +233,7 @@ impl SigchldBlock {
 
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Ok(false);
+                return Ok(None);
             }
             let timeout = libc::timespec {
                 tv_sec: remaining.as_secs() as libc::time_t,
@@ -340,7 +347,11 @@ pub fn exec_script_with<T: AsRef<Path>>(
         })
     };
     command
-        .current_dir(path.as_ref().parent().unwrap())
+        .current_dir(
+            path.as_ref()
+                .parent()
+                .with_context(|| format!("script path has no parent: {}", path.as_ref().display()))?,
+        )
         .arg("sh")
         .arg(path.as_ref())
         .envs(get_common_script_envs(validated_module_id));
@@ -360,11 +371,30 @@ pub fn exec_script_with<T: AsRef<Path>>(
         ScriptWait::Until(deadline) => command.spawn().and_then(|child| {
             // Once the shared deadline has passed, launch later scripts without waiting.
             if deadline > Instant::now()
-                && !sigchld.wait_until(child.id() as libc::pid_t, deadline)?
+                && sigchld
+                    .wait_until(child.id() as libc::pid_t, deadline)?
+                    .is_none()
             {
                 warn!("Timed out waiting for script: {}", path.as_ref().display());
             }
             Ok(())
+        }),
+        ScriptWait::UntilChecked(deadline) => command.spawn().and_then(|child| {
+            match sigchld.wait_until(child.id() as libc::pid_t, deadline)? {
+                Some(status) if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 => {
+                    Ok(())
+                }
+                Some(status) if libc::WIFEXITED(status) => Err(std::io::Error::other(format!(
+                    "script exited with status {}",
+                    libc::WEXITSTATUS(status)
+                ))),
+                Some(status) => Err(std::io::Error::other(format!(
+                    "script terminated abnormally (wait status {status})"
+                ))),
+                None => Err(std::io::Error::other(
+                    "script timed out and is still running in the background",
+                )),
+            }
         }),
     };
     result.map_err(|e| anyhow!("Failed to exec {}: {e}", path.as_ref().display()))
@@ -876,12 +906,24 @@ fn install_module_to_system(zip: &str) -> Result<String> {
     println!("- Running module installer");
     exec_install_script(zip, is_metamodule, module_id)?;
 
-    if let Some(request) = hot_install::take_request(&updated_dir)
-        && hot_install::apply(module_id, is_metamodule, &request)
-    {
-        println!("- Module installed successfully, no reboot required!");
-        info!("Module {module_id} installed successfully!");
-        return Ok(module_id.to_owned());
+    if let Some(request) = hot_install::take_request(&updated_dir) {
+        match hot_install::apply(module_id, is_metamodule, &request) {
+            hot_install::Outcome::Applied => {
+                println!("- Module installed successfully, no reboot required!");
+                info!("Module {module_id} installed successfully!");
+                return Ok(module_id.to_owned());
+            }
+            hot_install::Outcome::AppliedWithErrors => {
+                // The module dir is live, but do not claim full success:
+                // sepolicy and/or the run script failed above.
+                println!(
+                    "! Module hot installed with errors above; it may not be fully in effect until reboot"
+                );
+                info!("Module {module_id} hot installed with errors");
+                return Ok(module_id.to_owned());
+            }
+            hot_install::Outcome::Skipped => {}
+        }
     }
 
     let module_dir = Path::new(MODULE_DIR).join(module_id);
@@ -1099,8 +1141,22 @@ fn resolve_module_icon_path(
             return;
         }
         let candidate = module_path.join(path);
-        if candidate.exists() && candidate.is_file() {
-            if let Some(s) = candidate.to_str() {
+        // Canonicalize like the banner path does: a symlink inside the
+        // module must not expose a file outside it to the Manager.
+        let resolved = module_path
+            .canonicalize()
+            .ok()
+            .zip(candidate.canonicalize().ok())
+            .filter(|(module_dir, canonical)| {
+                canonical.starts_with(module_dir)
+                    && canonical.is_file()
+                    && canonical
+                        .metadata()
+                        .is_ok_and(|m| m.len() > 0 && m.len() <= 8 * 1024 * 1024)
+            })
+            .map(|(_, canonical)| canonical);
+        if let Some(canonical) = resolved {
+            if let Some(s) = canonical.to_str() {
                 module_prop_map.insert(key.to_owned(), s.to_string());
             }
         } else {

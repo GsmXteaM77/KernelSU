@@ -10,7 +10,9 @@ use rustix::{cstr, runtime::execve};
 /// So we use the C main function and call rust code from there
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main(_argc: i32, argv: *const *const u8, envp: *const *const u8) -> i32 {
-    let _ = init::init();
+    if let Err(e) = init::init() {
+        log::error!("ksuinit init failed: {e:?}");
+    }
     unsafe {
         execve(cstr!("/init"), argv, envp);
     }

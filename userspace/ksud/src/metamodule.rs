@@ -234,7 +234,11 @@ pub fn exec_metauninstall_script(module_id: &str) -> Result<()> {
 
     let result = Command::new(assets::BUSYBOX_PATH)
         .arg("sh").arg(&metauninstall_path)
-        .current_dir(metauninstall_path.parent().unwrap())
+        .current_dir(
+            metauninstall_path
+                .parent()
+                .context("metauninstall script path has no parent")?,
+        )
         .envs(crate::module::get_common_script_envs(
             get_metamodule_id().as_deref(),
         ))

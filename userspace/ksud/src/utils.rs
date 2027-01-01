@@ -51,6 +51,22 @@ macro_rules! debug_select {
     }};
 }
 
+/// Validate an Android package name (`com.example.app`). Package names end
+/// up in shell commands (magica), filesystem paths and `am` arguments, so
+/// anything outside this shape is rejected rather than interpolated.
+pub fn validate_package_name(package_name: &str) -> Result<()> {
+    let valid = !package_name.is_empty()
+        && package_name.len() <= 255
+        && package_name.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+    anyhow::ensure!(valid, "invalid package name: {package_name:?}");
+    Ok(())
+}
+
 pub fn ensure_clean_dir(dir: impl AsRef<Path>) -> Result<()> {
     let path = dir.as_ref();
     log::debug!("ensure_clean_dir: {}", path.display());
@@ -327,7 +343,8 @@ pub fn install(libadbroot: Option<PathBuf>, data_path: Option<PathBuf>) -> Resul
 
     if let Some(libadbroot) = libadbroot {
         ensure_dir_exists(defs::LIBRARY_DIR)?;
-        let _ = copy_file_atomically(&libadbroot, Path::new(defs::LIBADBROOT_PATH), 0o644);
+        copy_file_atomically(&libadbroot, Path::new(defs::LIBADBROOT_PATH), 0o644)
+            .with_context(|| format!("failed to install {}", libadbroot.display()))?;
     }
 
     if let Some(data_path) = data_path {
@@ -356,18 +373,16 @@ pub fn install(libadbroot: Option<PathBuf>, data_path: Option<PathBuf>) -> Resul
 }
 
 pub fn uninstall(package_name: &str) -> Result<()> {
+    validate_package_name(package_name)?;
     if Path::new(defs::MODULE_DIR).exists() {
         println!("- Uninstall modules..");
         module::uninstall_all_modules()?;
         module::prune_modules()?;
     }
-    println!("- Removing directories..");
-    std::fs::remove_dir_all(defs::WORKING_DIR).ok();
-    std::fs::remove_file(defs::DAEMON_PATH).ok();
-    std::fs::remove_dir_all(defs::MODULE_DIR).ok();
-    std::fs::remove_dir_all(defs::PREINIT_DIR_VOLD).ok();
-    std::fs::remove_dir_all(defs::PREINIT_DIR_WATCHDOG).ok();
-    std::fs::remove_dir_all(defs::PREINIT_DIR_DEFAULT).ok();
+    // Restore the boot image before removing anything: the stock backup
+    // lives in WORKING_DIR (KSU_BACKUP_DIR), so deleting the directories
+    // first destroyed the backup the restore needs, and a failed restore
+    // left a half-uninstalled system with no way back.
     println!("- Restore boot image..");
     boot_patch::restore(BootRestoreArgs {
         boot: None,
@@ -375,10 +390,19 @@ pub fn uninstall(package_name: &str) -> Result<()> {
         out: None,
         out_name: None,
     })?;
+    println!("- Removing directories..");
+    std::fs::remove_dir_all(defs::WORKING_DIR).ok();
+    std::fs::remove_file(defs::DAEMON_PATH).ok();
+    std::fs::remove_dir_all(defs::MODULE_DIR).ok();
+    std::fs::remove_dir_all(defs::PREINIT_DIR_VOLD).ok();
+    std::fs::remove_dir_all(defs::PREINIT_DIR_WATCHDOG).ok();
+    std::fs::remove_dir_all(defs::PREINIT_DIR_DEFAULT).ok();
     println!("- Uninstall KernelSU manager..");
-    Command::new("pm")
-        .args(["uninstall", package_name])
-        .spawn()?;
+    match Command::new("pm").args(["uninstall", package_name]).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => println!("! pm uninstall {package_name} exited with {status}"),
+        Err(e) => println!("! Failed to run pm uninstall {package_name}: {e}"),
+    }
     println!("- Rebooting in 5 seconds..");
     std::thread::sleep(std::time::Duration::from_secs(5));
     Command::new("reboot").spawn()?;

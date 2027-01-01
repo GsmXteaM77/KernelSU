@@ -28,6 +28,7 @@ import me.weishu.kernelsu.ui.screen.scriptrun.ScriptRunArg
 import me.weishu.kernelsu.ui.util.DownloadService
 import me.weishu.kernelsu.ui.util.getFileName
 import me.weishu.kernelsu.ui.webui.WebUIActivity
+import java.security.MessageDigest
 
 private const val SCHEME_KSU = "ksu"
 private const val HOST_ACTION = "action"
@@ -99,6 +100,19 @@ fun getDisplayName(uri: Uri): String {
 
 private val ZIP_MIME_TYPES = setOf("application/zip", "application/x-zip-compressed", "application/x-zip")
 
+private val MODULE_ID_PATTERN = Regex("[A-Za-z][A-Za-z0-9._-]{0,127}")
+
+/** Constant-time token comparison. */
+private fun isValidIntentToken(token: String?): Boolean {
+    if (token.isNullOrBlank()) return false
+    val expected = SettingsRepositoryImpl().intentToken
+    if (expected.isBlank()) return false
+    return MessageDigest.isEqual(
+        token.toByteArray(Charsets.UTF_8),
+        expected.toByteArray(Charsets.UTF_8),
+    )
+}
+
 /**
  * Resolve an intent snapshot into a [PendingAction].
  * Returns null if the intent carries no recognized action.
@@ -106,8 +120,8 @@ private val ZIP_MIME_TYPES = setOf("application/zip", "application/x-zip-compres
 private fun resolveIntent(intent: Intent): PendingAction? {
     // DownloadService notification: install module
     if (intent.action == DownloadService.ACTION_INSTALL_MODULE) {
-        val token = intent.getStringExtra(DownloadService.EXTRA_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
-        if (token != SettingsRepositoryImpl().intentToken) return null
+        val token = intent.getStringExtra(DownloadService.EXTRA_TOKEN)
+        if (!isValidIntentToken(token)) return null
         val uriString = intent.getStringExtra(DownloadService.EXTRA_MODULE_URI)
             ?: return null
         val uri = uriString.toUri()
@@ -139,9 +153,10 @@ private fun resolveIntent(intent: Intent): PendingAction? {
 private fun parseValidatedDeepLink(uri: Uri?): KsuDeepLink? {
     if (uri?.scheme != SCHEME_KSU) return null
 
-    val moduleId = uri.getQueryParameter(PARAM_ID)?.takeIf { it.isNotBlank() } ?: return null
-    val token = uri.getQueryParameter(PARAM_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
-    if (token != SettingsRepositoryImpl().intentToken) return null
+    val moduleId = uri.getQueryParameter(PARAM_ID)
+        ?.takeIf { MODULE_ID_PATTERN.matches(it) } ?: return null
+    val token = uri.getQueryParameter(PARAM_TOKEN)
+    if (!isValidIntentToken(token)) return null
 
     return when (uri.host) {
         HOST_ACTION -> KsuDeepLink.Action(moduleId)

@@ -64,9 +64,24 @@ def guess_host_tags() -> list[str]:
     raise RuntimeError(f"Unsupported host platform: {platform.system()} {platform.machine()}")
 
 
+def validate_no_newline(value: str, label: str) -> None:
+    if "\n" in value or "\r" in value or "\0" in value:
+        raise ValueError(f"{label} must not contain newline or NUL characters")
+
+
+def validate_host_tag(value: str) -> str:
+    validate_no_newline(value, "--host-tag")
+    if ".." in value or "/" in value or "\\" in value:
+        raise ValueError(f"Invalid --host-tag: {value!r}")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value):
+        raise ValueError(f"Invalid --host-tag: {value!r}")
+    return value
+
+
 def resolve_host_tag(ndk_root: Path, cli_value: str | None) -> str:
     prebuilt_dir = ndk_root / "toolchains" / "llvm" / "prebuilt"
     if cli_value:
+        cli_value = validate_host_tag(cli_value)
         candidate = prebuilt_dir / cli_value
         if candidate.is_dir():
             return cli_value
@@ -90,6 +105,10 @@ def toml_string(value: str) -> str:
 
 
 def render_config(ndk_root: Path, host_tag: str, api_level: int) -> str:
+    validate_no_newline(str(ndk_root), "NDK root path")
+    validate_host_tag(host_tag)
+    if not isinstance(api_level, int) or api_level <= 0 or api_level > 1000:
+        raise ValueError(f"Invalid --api-level: {api_level!r}")
     bin_dir = ndk_root / "toolchains" / "llvm" / "prebuilt" / host_tag / "bin"
     sysroot = ndk_root / "toolchains" / "llvm" / "prebuilt" / host_tag / "sysroot"
 
@@ -178,10 +197,15 @@ def main() -> int:
     args = parse_args()
 
     try:
+        if args.ndk_root:
+            validate_no_newline(args.ndk_root, "--ndk-root")
+        validate_no_newline(str(args.output), "--output")
+        if args.api_level <= 0 or args.api_level > 1000:
+            raise ValueError(f"Invalid --api-level: {args.api_level!r}")
         ndk_root = detect_ndk_root(args.ndk_root)
         host_tag = resolve_host_tag(ndk_root, args.host_tag)
         rendered = render_config(ndk_root, host_tag, args.api_level)
-    except (FileNotFoundError, RuntimeError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

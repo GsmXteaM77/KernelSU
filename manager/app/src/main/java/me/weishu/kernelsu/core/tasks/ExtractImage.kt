@@ -32,8 +32,19 @@ class ExtractImage(
                     onConsole("- Processing as OTA package")
 
                     zipFile.getEntry("META-INF/com/android/metadata")?.let { entry ->
-                        zipFile.getInputStream(entry).use {
-                            val meta = it.bufferedReader().readText()
+                        zipFile.getInputStream(entry).use { input ->
+                            // Cap metadata at 64 KiB; it is only logged.
+                            val metaBytes = java.io.ByteArrayOutputStream()
+                            val metaBuffer = ByteArray(8192)
+                            while (metaBytes.size() < MAX_METADATA_SIZE) {
+                                val read = input.read(
+                                    metaBuffer, 0,
+                                    minOf(metaBuffer.size, MAX_METADATA_SIZE - metaBytes.size()),
+                                )
+                                if (read < 0) break
+                                metaBytes.write(metaBuffer, 0, read)
+                            }
+                            val meta = metaBytes.toString(Charsets.UTF_8.name())
 
                             onConsole("- OTA metadata:")
                             meta.lines().forEach { line ->
@@ -146,35 +157,73 @@ class ExtractImage(
         onConsole("- Found boot image entry: ${entry.name} (${entry.size} bytes)")
         onConsole("- Downloading")
 
+        if (entry.size <= 0 || entry.compressedSize < 0 || entry.dataOffset < 0) {
+            throw IOException("invalid zip entry: ${entry.name}")
+        }
         zipFile.getRawInputStream(entry)
-        when (entry.method) {
-            ZipMethod.STORED.code -> {
-                FileChannel.open(
-                    outFile.toPath(),
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.WRITE,
-                    StandardOpenOption.READ,
-                    StandardOpenOption.TRUNCATE_EXISTING
-                ).use { fileChannel ->
-                    val mapped = fileChannel.map(FileChannel.MapMode.READ_WRITE, 0, entry.size)
-                    val sourceChannel = channel.slice(entry.dataOffset, entry.size)
-                    sourceChannel.read(mapped)
-                }
-            }
-
-            ZipMethod.DEFLATED.code -> {
-                InflaterInputStream(
-                    channel.streamRead(entry.dataOffset, entry.compressedSize),
-                    Inflater(true),
-                    16 * 1024
-                ).use { input ->
-                    FileOutputStream(outFile).use { out ->
-                        input.copyTo(out)
+        try {
+            when (entry.method) {
+                ZipMethod.STORED.code -> {
+                    // Loop until the whole entry is copied; a single channel
+                    // read may return only part of it.
+                    channel.slice(entry.dataOffset, entry.size).use { sourceChannel ->
+                        FileChannel.open(
+                            outFile.toPath(),
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.WRITE,
+                            StandardOpenOption.READ,
+                            StandardOpenOption.TRUNCATE_EXISTING
+                        ).use { fileChannel ->
+                            val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+                            var copied = 0L
+                            while (copied < entry.size) {
+                                buffer.clear()
+                                buffer.limit(
+                                    minOf(buffer.capacity().toLong(), entry.size - copied).toInt()
+                                )
+                                val read = sourceChannel.read(buffer)
+                                if (read < 0) throw IOException("truncated zip entry: ${entry.name}")
+                                buffer.flip()
+                                while (buffer.hasRemaining()) {
+                                    copied += fileChannel.write(buffer, copied)
+                                }
+                            }
+                        }
                     }
                 }
-            }
 
-            else -> throw IOException("unsupported method: ${entry.method}")
+                ZipMethod.DEFLATED.code -> {
+                    InflaterInputStream(
+                        channel.streamRead(entry.dataOffset, entry.compressedSize),
+                        Inflater(true),
+                        16 * 1024
+                    ).use { input ->
+                        FileOutputStream(outFile).use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            var copied = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                copied += read
+                                if (copied > entry.size) {
+                                    throw IOException(
+                                        "zip entry expands beyond declared size: ${entry.name}"
+                                    )
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                            if (copied != entry.size) {
+                                throw IOException("truncated zip entry: ${entry.name}")
+                            }
+                        }
+                    }
+                }
+
+                else -> throw IOException("unsupported method: ${entry.method}")
+            }
+        } catch (e: Exception) {
+            outFile.delete()
+            throw e
         }
     }
 
@@ -212,7 +261,11 @@ class ExtractImage(
             channel: DataSourceChannel,
             withKmi: Boolean,
             onProgress: ((String) -> Unit)?,
+            depth: Int = 0,
         ): ProbeResult {
+            if (depth > MAX_ZIP_NESTING_DEPTH) {
+                throw IOException("zip nesting too deep")
+            }
             ZipFile.builder()
                 .setSeekableByteChannel(channel)
                 .setIgnoreLocalFileHeader(true)
@@ -262,7 +315,7 @@ class ExtractImage(
                         }
                         zipFile.getRawInputStream(imageZip)
                         channel.slice(imageZip.dataOffset, imageZip.size).use { innerChannel ->
-                            return probeEntries(innerChannel, withKmi, onProgress)
+                            return probeEntries(innerChannel, withKmi, onProgress, depth + 1)
                         }
                     }
 
@@ -282,5 +335,7 @@ class ExtractImage(
         }
 
         private val KERNEL_IMAGE_NAMES = listOf("boot.img")
+        private const val MAX_METADATA_SIZE = 64 * 1024
+        private const val MAX_ZIP_NESTING_DEPTH = 3
     }
 }

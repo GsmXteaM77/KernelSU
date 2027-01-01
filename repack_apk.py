@@ -15,6 +15,23 @@ def workspace_root() -> Path:
     return Path(__file__).resolve().parent
 
 
+def validate_path_component(value: str, label: str) -> str:
+    """Reject values that could escape the directory they are joined into."""
+    text = str(value)
+    if (
+        not text
+        or text in (".", "..")
+        or ".." in text
+        or "/" in text
+        or "\\" in text
+        or "\n" in text
+        or "\r" in text
+        or "\0" in text
+    ):
+        raise ValueError(f"Invalid {label}: {text!r}")
+    return text
+
+
 def load_jsonc(path: Path) -> dict:
     raw = path.read_text(encoding="utf-8")
     try:
@@ -71,6 +88,10 @@ def merge_config(file_cfg: dict, args: argparse.Namespace) -> dict:
         cfg["signing"]["key_pass"] = args.key_pass
 
     cfg["arch"] = normalize_arch_values(cfg.get("arch", []))
+    cfg["app_build_type"] = validate_path_component(cfg["app_build_type"], "app_build_type")
+    cfg["ksud_build_type"] = validate_path_component(cfg["ksud_build_type"], "ksud_build_type")
+    if cfg.get("output_name"):
+        cfg["output_name"] = validate_path_component(cfg["output_name"], "output_name")
     return cfg
 
 
@@ -233,11 +254,11 @@ def collect_existing_ksud_arches(apk_path: Path) -> List[str]:
     return arches
 
 
-def strip_binary(src: Path, strip_tool: Path, tmp_dir: Path) -> bytes:
+def strip_binary(src: Path, strip_tool: Path, tmp_dir: Path) -> Path:
     dst = tmp_dir / src.name
     shutil.copy2(src, dst)
     run_cmd([str(strip_tool), "--strip-all", str(dst)], "strip failed")
-    return dst.read_bytes()
+    return dst
 
 
 def repack_apk(
@@ -248,12 +269,13 @@ def repack_apk(
     strip_tool: Optional[Path] = None,
 ) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
-        ksud_bytes_by_arch: Dict[str, bytes] = {}
+        ksud_path_by_arch: Dict[str, Path] = {}
         for arch, ksud_path in ksud_by_arch.items():
+            validate_path_component(arch, "arch")
             if strip_tool is not None:
-                ksud_bytes_by_arch[arch] = strip_binary(ksud_path, strip_tool, Path(tmp_dir))
+                ksud_path_by_arch[arch] = strip_binary(ksud_path, strip_tool, Path(tmp_dir))
             else:
-                ksud_bytes_by_arch[arch] = ksud_path.read_bytes()
+                ksud_path_by_arch[arch] = ksud_path
 
         with ZipFile(apk_path, "r") as zin, ZipFile(out_unsigned_path, "w") as zout:
             for info in zin.infolist():
@@ -267,29 +289,29 @@ def repack_apk(
                 # Drop original libksud.so only for arches that have a replacement binary.
                 if name.startswith("lib/") and name.endswith("/libksud.so"):
                     parts = name.split("/")
-                    if len(parts) >= 3 and parts[1] in ksud_bytes_by_arch:
+                    if len(parts) >= 3 and parts[1] in ksud_path_by_arch:
                         continue
 
-                data = zin.read(name)
                 new_info = ZipInfo(filename=name, date_time=info.date_time)
                 new_info.compress_type = info.compress_type
                 new_info.external_attr = info.external_attr
                 new_info.comment = info.comment
                 new_info.create_system = info.create_system
                 new_info.extra = info.extra
-                if info.compress_type == ZIP_DEFLATED:
-                    zout.writestr(new_info, data, compress_type=ZIP_DEFLATED)
-                else:
-                    zout.writestr(new_info, data)
+                # Stream by ZipInfo (not name, so duplicate names keep their
+                # own data) instead of loading each entry into memory.
+                with zin.open(info, "r") as src, zout.open(new_info, "w") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
 
             for arch in arch_filters:
-                ksud_bytes = ksud_bytes_by_arch.get(arch)
-                if ksud_bytes is None:
+                ksud_file = ksud_path_by_arch.get(arch)
+                if ksud_file is None:
                     continue
                 lib_path = f"lib/{arch}/libksud.so"
                 entry = ZipInfo(filename=lib_path)
                 entry.compress_type = ZIP_DEFLATED
-                zout.writestr(entry, ksud_bytes)
+                with open(ksud_file, "rb") as src, zout.open(entry, "w") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 1024)
 
 
 def assert_required_libs(apk_path: Path, arch_filters: List[str]) -> None:
@@ -353,7 +375,7 @@ def do_repack(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir).resolve() if args.out_dir else ws_root / "dist"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    output_name = cfg.get("output_name") or apk.stem
+    output_name = validate_path_component(cfg.get("output_name") or apk.stem, "output_name")
     unsigned_path = out_dir / f"{output_name}-repack-unsigned.apk"
     aligned_path = out_dir / f"{output_name}-repack-aligned.apk"
     signed_path = out_dir / f"{output_name}.apk"
@@ -373,6 +395,7 @@ def do_repack(args: argparse.Namespace) -> int:
         else:
             print(f"[INFO] Strip tool: {strip_tool}")
 
+    signing_succeeded = False
     try:
         repack_apk(apk, unsigned_path, arch_filters, ksud_by_arch, strip_tool)
         assert_required_libs(unsigned_path, arch_filters)
@@ -420,11 +443,18 @@ def do_repack(args: argparse.Namespace) -> int:
             ],
             "apksigner failed",
         )
+        signing_succeeded = True
     finally:
-        # Remove intermediate files regardless of success/failure.
+        # Never leave signing passwords in the process environment.
+        os.environ.pop("KSU_SIGN_KEYSTORE_PASSWORD", None)
+        os.environ.pop("KSU_SIGN_KEY_PASSWORD", None)
+        # Remove intermediate files regardless of success/failure, and do
+        # not leave a partial signed APK behind when signing failed.
         for tmp in (unsigned_path, aligned_path):
             if tmp.exists():
                 tmp.unlink()
+        if not signing_succeeded and signed_path.exists():
+            signed_path.unlink()
 
     print(f"Input APK : {apk}")
     if ksud_by_arch:

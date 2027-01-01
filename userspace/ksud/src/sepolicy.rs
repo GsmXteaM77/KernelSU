@@ -19,10 +19,23 @@ fn parse_single_word(input: &str) -> IResult<&str, &str> {
     take_while1(is_sepolicy_char).parse(input)
 }
 
+/// A whitespace-delimited token that may contain characters outside
+/// `is_sepolicy_char`: genfscon paths (`/sys/...`), SELinux contexts
+/// (`u:object_r:foo:s0`) and type_transition object names (`foo.txt`).
+/// Parsing those with `parse_single_word` truncated them at the first
+/// `/`, `:` or `.` (or failed outright for a leading `/`).
+fn parse_token(input: &str) -> IResult<&str, &str> {
+    take_while1(|c: char| !c.is_whitespace() && c != ';' && c != '#').parse(input)
+}
+
 fn parse_bracket_objs(input: &str) -> IResult<&str, SeObject<'_>> {
     let (input, (_, words, _)) = (
         tag("{"),
-        take_while_m_n(1, 100, |c: char| is_sepolicy_char(c) || c.is_whitespace()),
+        // Generous bound for long permission lists; the cartesian
+        // expansion itself is capped in flatten_atomic_statements.
+        take_while_m_n(1, 4096, |c: char| {
+            is_sepolicy_char(c) || c.is_whitespace()
+        }),
         tag("}"),
     )
         .parse(input)?;
@@ -235,7 +248,8 @@ impl<'a> SeObjectParser<'a> for Type<'a> {
         let (input, _) = space1(input)?;
         let (input, name) = parse_single_word(input)?;
 
-        if input.is_empty() {
+        let rest = input.trim_start();
+        if rest.is_empty() || rest.starts_with('#') {
             return Ok((input, Type::new(name, vec!["domain"]))); // default to domain
         }
 
@@ -280,7 +294,8 @@ impl<'a> SeObjectParser<'a> for TypeTransition<'a> {
         let (input, _) = space1(input)?;
         let (input, default) = parse_single_word(input)?;
 
-        if input.is_empty() {
+        let rest = input.trim_start();
+        if rest.is_empty() || rest.starts_with('#') {
             return Ok((
                 input,
                 TypeTransition::new(source, target, class, default, None),
@@ -288,7 +303,12 @@ impl<'a> SeObjectParser<'a> for TypeTransition<'a> {
         }
 
         let (input, _) = space1(input)?;
-        let (input, object) = parse_single_word(input)?;
+        let (input, object) = parse_token(input)?;
+        // SELinux policy syntax quotes the object name: "..."
+        let object = object
+            .strip_prefix('"')
+            .and_then(|o| o.strip_suffix('"'))
+            .unwrap_or(object);
 
         Ok((
             input,
@@ -322,9 +342,9 @@ impl<'a> SeObjectParser<'a> for GenFsCon<'a> {
         let (input, _) = space1(input)?;
         let (input, fs) = parse_single_word(input)?;
         let (input, _) = space1(input)?;
-        let (input, path) = parse_single_word(input)?;
+        let (input, path) = parse_token(input)?;
         let (input, _) = space1(input)?;
-        let (input, context) = parse_single_word(input)?;
+        let (input, context) = parse_token(input)?;
         Ok((input, GenFsCon::new(fs, path, context)))
     }
 }
@@ -351,24 +371,49 @@ impl<'a> PolicyStatement<'a> {
     }
 }
 
-fn parse_sepolicy<'a, 'b>(input: &'b str, strict: bool) -> Result<Vec<PolicyStatement<'a>>>
+/// Parse policy statements. Returns the statements that parsed plus one
+/// error string per rejected line. In strict mode the first rejected line
+/// is an error instead. A line whose statement parses but leaves trailing
+/// garbage behind is rejected: previously the remainder was discarded, so
+/// e.g. `allow a b c d junk` silently applied a rule the author did not
+/// write, and truncated tokens went unnoticed.
+fn parse_sepolicy<'a, 'b>(
+    input: &'b str,
+    strict: bool,
+) -> Result<(Vec<PolicyStatement<'a>>, Vec<String>)>
 where
     'b: 'a,
 {
     let mut statements = vec![];
+    let mut errors = vec![];
 
     for line in input.split(['\n', ';']) {
         let trimmed_line = line.trim();
         if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
             continue;
         }
-        if let Ok((_, statement)) = PolicyStatement::parse(trimmed_line) {
-            statements.push(statement);
-        } else if strict {
-            bail!("Failed to parse policy statement: {line}")
+        let parsed = PolicyStatement::parse(trimmed_line).and_then(|(rest, statement)| {
+            let rest = rest.trim();
+            if rest.is_empty() || rest.starts_with('#') {
+                Ok(statement)
+            } else {
+                Err(nom::Err::Error(nom::error::Error::new(
+                    rest,
+                    nom::error::ErrorKind::Eof,
+                )))
+            }
+        });
+        match parsed {
+            Ok(statement) => statements.push(statement),
+            Err(_) if strict => {
+                bail!("Failed to parse policy statement: {trimmed_line}")
+            }
+            Err(_) => errors.push(format!(
+                "Failed to parse policy statement: {trimmed_line}"
+            )),
         }
     }
-    Ok(statements)
+    Ok((statements, errors))
 }
 
 #[derive(Debug, Default)]
@@ -408,9 +453,35 @@ struct AtomicStatement {
     sepol7: PolicyObject,
 }
 
+/// Upper bound on atomic statements one batch may expand to. Bracket lists
+/// multiply (source x target x class x perm), so a small crafted rule
+/// could otherwise expand to millions of statements and exhaust memory
+/// before the kernel ever sees the batch.
+const MAX_ATOMIC_STATEMENTS: usize = 100_000;
+/// Must match KSU_SEPOLICY_MAX_BATCH_SIZE in the kernel.
+const MAX_BATCH_PAYLOAD: usize = 8 * 1024 * 1024;
+
+fn check_expansion(counts: &[usize]) -> Result<()> {
+    let total = counts
+        .iter()
+        .try_fold(1usize, |acc, count| acc.checked_mul(*count));
+    match total {
+        Some(total) if total <= MAX_ATOMIC_STATEMENTS => Ok(()),
+        _ => bail!(
+            "sepolicy statement expands to too many atomic rules (max {MAX_ATOMIC_STATEMENTS})"
+        ),
+    }
+}
+
 impl<'a> TryFrom<&'a NormalPerm<'a>> for Vec<AtomicStatement> {
     type Error = anyhow::Error;
     fn try_from(perm: &'a NormalPerm<'a>) -> Result<Self> {
+        check_expansion(&[
+            perm.source.len(),
+            perm.target.len(),
+            perm.class.len(),
+            perm.perm.len(),
+        ])?;
         let mut result = vec![];
         let subcmd = match perm.op {
             "allow" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_NORMAL_PERM_ALLOW,
@@ -445,6 +516,12 @@ impl<'a> TryFrom<&'a NormalPerm<'a>> for Vec<AtomicStatement> {
 impl<'a> TryFrom<&'a XPerm<'a>> for Vec<AtomicStatement> {
     type Error = anyhow::Error;
     fn try_from(perm: &'a XPerm<'a>) -> Result<Self> {
+        check_expansion(&[
+            perm.source.len(),
+            perm.target.len(),
+            perm.class.len(),
+            perm.perm_set.len(),
+        ])?;
         let mut result = vec![];
         let subcmd = match perm.op {
             "allowxperm" => crate::ksu_uapi::KSU_SEPOLICY_SUBCMD_XPERM_ALLOW,
@@ -525,6 +602,7 @@ impl<'a> TryFrom<&'a Type<'a>> for Vec<AtomicStatement> {
 impl<'a> TryFrom<&'a TypeAttr<'a>> for Vec<AtomicStatement> {
     type Error = anyhow::Error;
     fn try_from(perm: &'a TypeAttr<'a>) -> Result<Self> {
+        check_expansion(&[perm.stype.len(), perm.sattr.len()])?;
         let mut result = vec![];
         for &t in &perm.stype {
             for &attr in &perm.sattr {
@@ -704,6 +782,10 @@ fn serialize_atomic_statements(statements: &[AtomicStatement]) -> Result<Vec<u8>
     let mut payload = vec![];
     for statement in statements {
         append_atomic_statement(&mut payload, statement)?;
+        anyhow::ensure!(
+            payload.len() <= MAX_BATCH_PAYLOAD,
+            "sepolicy batch exceeds kernel limit of {MAX_BATCH_PAYLOAD} bytes"
+        );
     }
     Ok(payload)
 }
@@ -714,6 +796,10 @@ fn flatten_atomic_statements<'a>(
     let mut policies = vec![];
     for statement in statements {
         let mut expanded: Vec<AtomicStatement> = statement.try_into()?;
+        anyhow::ensure!(
+            policies.len() + expanded.len() <= MAX_ATOMIC_STATEMENTS,
+            "sepolicy batch expands to too many atomic rules (max {MAX_ATOMIC_STATEMENTS})"
+        );
         policies.append(&mut expanded);
     }
     Ok(policies)
@@ -754,16 +840,39 @@ fn apply_rules_batch<'a>(statements: &'a [PolicyStatement<'a>], strict: bool) ->
 }
 
 pub fn live_patch(policy: &str) -> Result<()> {
-    let result = parse_sepolicy(policy.trim(), false)?;
+    let (result, errors) = parse_sepolicy(policy.trim(), false)?;
     for statement in &result {
         println!("{statement:?}");
     }
-    apply_rules_batch(&result, false)?;
+    // Apply what parsed, but never claim success when lines were rejected
+    // or the kernel applied only part of the batch: a silently missing
+    // rule leaves the module/profile believing it is in effect.
+    apply_rules_batch(&result, true)?;
+    if !errors.is_empty() {
+        bail!(
+            "{} sepolicy statement(s) failed to parse:\n{}",
+            errors.len(),
+            errors.join("\n")
+        );
+    }
     Ok(())
 }
 
 pub fn apply_file<P: AsRef<Path>>(path: P) -> Result<()> {
-    let input = std::fs::read_to_string(path)?;
+    use std::io::Read;
+
+    // A sepolicy.rule is a small text file; refuse absurd sizes instead of
+    // reading an unbounded file into memory.
+    const MAX_POLICY_FILE_SIZE: u64 = 16 * 1024 * 1024;
+    let file = std::fs::File::open(path.as_ref())?;
+    let mut input = String::new();
+    file.take(MAX_POLICY_FILE_SIZE + 1)
+        .read_to_string(&mut input)?;
+    anyhow::ensure!(
+        u64::try_from(input.len()).is_ok_and(|len| len <= MAX_POLICY_FILE_SIZE),
+        "sepolicy file {} is too large (max {MAX_POLICY_FILE_SIZE} bytes)",
+        path.as_ref().display()
+    );
     live_patch(&input)
 }
 
@@ -774,6 +883,9 @@ pub fn check_rule(policy: &str) -> Result<()> {
     } else {
         policy.to_string()
     };
-    parse_sepolicy(policy.trim(), true)?;
+    let (statements, _) = parse_sepolicy(policy.trim(), true)?;
+    // Also verify the batch would not exceed the expansion/payload caps.
+    let policies = flatten_atomic_statements(&statements)?;
+    serialize_atomic_statements(&policies)?;
     Ok(())
 }

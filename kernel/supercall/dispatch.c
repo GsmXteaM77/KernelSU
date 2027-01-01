@@ -1,3 +1,4 @@
+#include <linux/mutex.h>
 #include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/kallsyms.h>
@@ -109,7 +110,15 @@ static int do_get_info_legacy(void __user *arg)
     return 0;
 }
 
-static int do_report_event(void __user *arg)
+/*
+ * Serializes do_report_event(): its one-shot flags below were plain
+ * statics checked/set without synchronization, so two concurrent root
+ * callers could both pass a one-shot check and run post-fs-data /
+ * boot-completed initialization twice.
+ */
+static DEFINE_MUTEX(report_event_mutex);
+
+static int do_report_event_locked(void __user *arg)
 {
     static bool services_started = false;
     struct ksu_report_event_cmd cmd;
@@ -167,6 +176,16 @@ static int do_report_event(void __user *arg)
     }
 
     return 0;
+}
+
+static int do_report_event(void __user *arg)
+{
+    int ret;
+
+    mutex_lock(&report_event_mutex);
+    ret = do_report_event_locked(arg);
+    mutex_unlock(&report_event_mutex);
+    return ret;
 }
 
 static int do_set_sepolicy(void __user *arg)
@@ -441,7 +460,12 @@ static int do_get_feature(void __user *arg)
         }
     }
 
-    if (ret && supported) {
+    if (ret) {
+        /* Includes invalid feature_id: ksu_get_feature() returns
+         * -EINVAL before setting supported, and the old
+         * "ret && supported" check reported that as success. An
+         * unregistered-but-valid feature returns 0 with
+         * supported=false, so it still reaches the copy below. */
         pr_err("get_feature: failed for feature %u: %d\n", cmd.feature_id, ret);
         return ret;
     }
@@ -609,9 +633,13 @@ static int add_try_umount(void __user *arg)
     }
 
     case KSU_UMOUNT_ADD: {
-        long len = strncpy_from_user(buf, (const char __user *)cmd.arg, 256);
+        long len = strncpy_from_user(buf, (const char __user *)cmd.arg, sizeof(buf));
         if (len <= 0)
             return -EFAULT;
+        if (len >= (long)sizeof(buf))
+            /* No NUL within the buffer: storing the truncated prefix
+             * would umount (and be undeletable by) the wrong path. */
+            return -ENAMETOOLONG;
 
         buf[sizeof(buf) - 1] = '\0';
 
@@ -656,9 +684,13 @@ static int add_try_umount(void __user *arg)
 
     // this is just strcmp'd wipe anyway
     case KSU_UMOUNT_DEL: {
-        long len = strncpy_from_user(buf, (const char __user *)cmd.arg, sizeof(buf) - 1);
+        long len = strncpy_from_user(buf, (const char __user *)cmd.arg, sizeof(buf));
         if (len <= 0)
             return -EFAULT;
+        if (len >= (long)sizeof(buf))
+            /* Truncated DEL could match and remove a different
+             * 255-byte entry than the path the caller named. */
+            return -ENAMETOOLONG;
 
         buf[sizeof(buf) - 1] = '\0';
 

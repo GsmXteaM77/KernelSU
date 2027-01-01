@@ -678,7 +678,10 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
         return true;
     }
 
-    u32 value = ++db->p_types.nprim;
+    if (db->p_types.nprim == ~0U)
+        return false;
+    u32 value = db->p_types.nprim + 1;
+
     type = (struct type_datum *)kzalloc(sizeof(struct type_datum), GFP_KERNEL);
     if (!type) {
         pr_err("add_type: alloc type_datum failed.\n");
@@ -692,20 +695,35 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     char *key = kstrdup(type_name, GFP_KERNEL);
     if (!key) {
         pr_err("add_type: alloc key failed.\n");
+        kfree(type);
         return false;
     }
 
-    if (symtab_insert(&db->p_types, key, type)) {
-        pr_err("add_type: insert symtab failed.\n");
-        return false;
-    }
-
+    /*
+     * Grow the value-indexed arrays before publishing the type in the
+     * symtab, and store each realloc result back into db immediately.
+     * The previous order inserted the type first and only assigned the
+     * new array pointers after all three reallocs succeeded: a failure
+     * midway left db pointing at memory an earlier realloc had already
+     * freed/moved (stale pointer/UAF), and left a reachable type whose
+     * value indexed past the end of the arrays that failed to grow.
+     * On failure below, nprim is not advanced and the extra slot is
+     * reset, so a retry reuses the same value safely.
+     */
     struct ebitmap *new_type_attr_map_array =
         ksu_kvrealloc(db->type_attr_map_array, value * sizeof(struct ebitmap), (value - 1) * sizeof(struct ebitmap));
 
     if (!new_type_attr_map_array) {
         pr_err("add_type: alloc type_attr_map_array failed\n");
-        return false;
+        goto err_free;
+    }
+    db->type_attr_map_array = new_type_attr_map_array;
+    ebitmap_init(&db->type_attr_map_array[value - 1]);
+    if (ebitmap_set_bit(&db->type_attr_map_array[value - 1], value - 1, 1)) {
+        pr_err("add_type: set self bit in type_attr_map_array failed\n");
+        ebitmap_destroy(&db->type_attr_map_array[value - 1]);
+        ebitmap_init(&db->type_attr_map_array[value - 1]);
+        goto err_free;
     }
 
     struct type_datum **new_type_val_to_struct = ksu_kvrealloc(
@@ -713,24 +731,27 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 
     if (!new_type_val_to_struct) {
         pr_err("add_type: alloc type_val_to_struct failed\n");
-        return false;
+        goto err_reset_slot;
     }
+    db->type_val_to_struct = new_type_val_to_struct;
+    db->type_val_to_struct[value - 1] = NULL;
 
     char **new_val_to_name_types =
         ksu_kvrealloc(db->sym_val_to_name[SYM_TYPES], sizeof(char *) * value, sizeof(char *) * (value - 1));
     if (!new_val_to_name_types) {
         pr_err("add_type: alloc val_to_name failed\n");
-        return false;
+        goto err_reset_slot;
+    }
+    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
+    db->sym_val_to_name[SYM_TYPES][value - 1] = NULL;
+
+    if (symtab_insert(&db->p_types, key, type)) {
+        pr_err("add_type: insert symtab failed.\n");
+        goto err_reset_slot;
     }
 
-    db->type_attr_map_array = new_type_attr_map_array;
-    ebitmap_init(&db->type_attr_map_array[value - 1]);
-    ebitmap_set_bit(&db->type_attr_map_array[value - 1], value - 1, 1);
-
-    db->type_val_to_struct = new_type_val_to_struct;
+    db->p_types.nprim = value;
     db->type_val_to_struct[value - 1] = type;
-
-    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
     db->sym_val_to_name[SYM_TYPES][value - 1] = key;
 
     int i;
@@ -739,6 +760,14 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     }
 
     return true;
+
+err_reset_slot:
+    ebitmap_destroy(&db->type_attr_map_array[value - 1]);
+    ebitmap_init(&db->type_attr_map_array[value - 1]);
+err_free:
+    kfree(key);
+    kfree(type);
+    return false;
 }
 
 static bool set_type_state(struct policydb *db, const char *type_name, bool permissive)

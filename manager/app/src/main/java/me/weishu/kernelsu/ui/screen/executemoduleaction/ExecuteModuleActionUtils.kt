@@ -20,6 +20,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val MAX_LOG_CHARS = 512 * 1024
+
+/** Appends keeping only the last [MAX_LOG_CHARS] characters. */
+private fun appendCappedLog(log: StringBuilder, text: String) {
+    synchronized(log) {
+        log.append(text)
+        if (log.length > MAX_LOG_CHARS) {
+            log.delete(0, log.length - MAX_LOG_CHARS)
+        }
+    }
+}
+
+private fun String.capLogTail(): String =
+    if (length > MAX_LOG_CHARS) substring(length - MAX_LOG_CHARS) else this
+
 @Composable
 fun ExecuteModuleActionEffect(
     moduleId: String,
@@ -67,15 +82,15 @@ fun ExecuteModuleActionEffect(
                     if (tempText.startsWith("[H[J")) { // clear command
                         currentText = tempText.substring(6)
                     } else {
-                        currentText += tempText
+                        currentText = (currentText + tempText).capLogTail()
                     }
                     mainHandler.post {
                         onTextUpdate(currentText)
                     }
-                    logContent.append(it).append("\n")
+                    appendCappedLog(logContent, "$it\n")
                 },
                 onStderr = {
-                    logContent.append(it).append("\n")
+                    appendCappedLog(logContent, "$it\n")
                 }
             ).let {
                 actionResult = it
@@ -100,14 +115,22 @@ fun saveLog(
 ): () -> Unit {
     return {
         scope.launch {
-            val format = SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.getDefault())
-            val date = format.format(Date())
-            val file = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "${fileNamePrefix}_${date}.log"
-            )
-            file.writeText(logContent.toString())
-            showMessage("Log saved to ${file.absolutePath}")
+            try {
+                val format = SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", Locale.getDefault())
+                val date = format.format(Date())
+                val file = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "${fileNamePrefix}_${date}.log"
+                )
+                val snapshot = synchronized(logContent) {
+                    logContent.toString().capLogTail()
+                }
+                withContext(Dispatchers.IO) { file.writeText(snapshot) }
+                showMessage("Log saved to ${file.absolutePath}")
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                showMessage("Failed to save log: ${e.message}")
+            }
         }
     }
 }

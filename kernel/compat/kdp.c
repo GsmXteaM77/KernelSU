@@ -182,6 +182,13 @@ int ksu_commit_creds(struct cred *cred)
     }
 
     wait_for_completion(&cw.completion);
+    /*
+     * cw lives on this stack frame. complete() is the worker's last
+     * explicit action, but the workqueue core still touches the
+     * embedded work_struct after the worker returns; flush_work()
+     * waits for that too, so the frame cannot be reused underneath it.
+     */
+    flush_work(&cw.work);
     put_task_struct(cw.target);
     return cw.result;
 }

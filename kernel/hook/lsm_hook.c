@@ -113,7 +113,11 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
 
     mutex_lock(&ksu_lsm_hook_lock);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+    if (hook->entry || hook->scall) {
+#else
     if (hook->entry) {
+#endif
         ret = -EALREADY;
         goto out_unlock;
     }
@@ -214,8 +218,17 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
             selected_slot = slot;
             selected_origin = current_origin;
         } else {
-            size_t hook_idx = (i / lsm_max_cnt + hook->offset) * lsm_max_cnt;
-            if (hook_idx >= scalls_count) {
+            /*
+             * The table is per-hook arrays of per-LSM static calls, so
+             * the target keeps this LSM's index within its hook row:
+             * i + offset * lsm_max_cnt. The previous formula dropped
+             * i % lsm_max_cnt and always selected the first LSM slot
+             * of the target row. Validate before indexing: offset is
+             * signed and the old size_t arithmetic wrapped on negatives.
+             */
+            long hook_idx = (long)i + (long)hook->offset * (long)lsm_max_cnt;
+
+            if (hook_idx < 0 || hook_idx >= (long)scalls_count) {
                 pr_err("last lsm hook reached\n");
                 ret = -EINVAL;
                 goto out_unlock;
@@ -226,9 +239,18 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
                 slot = (void **)((char *)entry + hook->hook_offset);
                 current_origin = READ_ONCE(*slot);
             } else {
+                /*
+                 * Empty slot (no LSM registered this hook): there is
+                 * no entry/slot to patch, only the static call itself.
+                 * selected_slot must not keep pointing at the previous
+                 * entry's slot, or that unrelated slot gets patched
+                 * with the replacement and can never be restored
+                 * (hook->entry stayed NULL, so unhook returned early).
+                 */
+                slot = NULL;
                 current_origin = NULL;
             }
-            pr_info("found real slot %ld orig %pSb\n", i, current_origin);
+            pr_info("found real slot %ld orig %pSb\n", hook_idx, current_origin);
 
             if (current_origin == hook->replacement) {
                 ret = -EALREADY;
@@ -254,14 +276,14 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         goto out_unlock;
     }
 
-    if (ksu_lsm_hook_patch_slot(selected_slot, hook->replacement)) {
+    if (selected_slot && ksu_lsm_hook_patch_slot(selected_slot, hook->replacement)) {
         pr_err("lsm_hook: failed to patch %s\n", hook->head_name ?: "unknown");
         ret = -EFAULT;
         goto out_untrack;
     }
 
     if (ksu_lsm_hook_update_scall(selected_scall, hook->replacement)) {
-        if (ksu_lsm_hook_patch_slot(selected_slot, selected_origin)) {
+        if (selected_slot && ksu_lsm_hook_patch_slot(selected_slot, selected_origin)) {
             pr_err("lsm_hook: failed to roll back %s after static call update failure\n", hook->head_name ?: "unknown");
         }
         ret = -EFAULT;
@@ -319,12 +341,18 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         }
         if (selected_entry) {
             if (hook->offset) {
-                head += hook->offset;
-                if (head < (struct hlist_head *)heads_addr || head >= head_end) {
+                /* Validate in index space first: forming an
+                 * out-of-range head pointer is UB even if the
+                 * comparison afterwards would reject it. */
+                long head_idx = head - (struct hlist_head *)heads_addr;
+                long heads_cnt = head_end - (struct hlist_head *)heads_addr;
+
+                if (hook->offset < -head_idx || hook->offset >= heads_cnt - head_idx) {
                     pr_err("invalid offset\n");
                     ret = -EINVAL;
                     goto out_unlock;
                 }
+                head += hook->offset;
                 // just check if already hooked
                 hlist_for_each_entry (entry, head, list) {
                     void **slot = (void **)((char *)entry + hook->hook_offset);
@@ -399,7 +427,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
     mutex_lock(&ksu_lsm_hook_lock);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
-    if (!hook->entry || !hook->scall) {
+    if (!hook->scall) {
 #else
     if (!hook->entry) {
 #endif
@@ -408,7 +436,8 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
     }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
-    slot = (void **)((char *)hook->entry + hook->hook_offset);
+    /* Empty-slot offset hooks have no entry/slot, only the static call. */
+    slot = hook->entry ? (void **)((char *)hook->entry + hook->hook_offset) : NULL;
 #else
     if (hook->entry == &hook->list) {
         slot = (void **)&hook->list.head->first;
@@ -418,7 +447,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
         pr_info("unhook patch slot\n");
     }
 #endif
-    if (ksu_lsm_hook_patch_slot(slot, hook->original)) {
+    if (slot && ksu_lsm_hook_patch_slot(slot, hook->original)) {
         pr_err("lsm_hook: failed to restore %s\n", hook->head_name ?: "unknown");
         mutex_unlock(&ksu_lsm_hook_lock);
         return;
@@ -426,11 +455,14 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
     if (ksu_lsm_hook_update_scall(hook->scall, hook->original)) {
-        if (ksu_lsm_hook_patch_slot(slot, hook->replacement))
+        if (slot && ksu_lsm_hook_patch_slot(slot, hook->replacement))
             pr_err("lsm_hook: failed to reapply %s after static call restore failure\n", hook->head_name ?: "unknown");
         mutex_unlock(&ksu_lsm_hook_lock);
         return;
     }
+    /* Balance the static_branch_enable() from hook install. */
+    if (!hook->original)
+        static_branch_disable(hook->scall->active);
 #endif
 
     synchronize_rcu();

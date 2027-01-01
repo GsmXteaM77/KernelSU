@@ -560,7 +560,7 @@ static void migrate_profile(u32 version, struct app_profile *profile)
             domain = profile->rp_config.profile.selinux_domain;
             if (strncmp(domain, "u:r:su:s0", domain_len) == 0) {
                 strscpy_pad(domain, KSU_DEFAULT_SELINUX_DOMAIN, domain_len);
-                pr_info("migrated domain of profile: %s\n", profile->key);
+                pr_info("migrated domain of profile: %.*s\n", (int)sizeof(profile->key), profile->key);
             }
         }
         fallthrough;
@@ -630,7 +630,11 @@ void ksu_load_allow_list()
 
         migrate_profile(version, &profile);
 
-        pr_info("load_allow_uid, name: %s, uid: %d, allow: %d\n", profile.key, profile.curr_uid, profile.allow_su);
+        /* key comes from a file and is not yet validated NUL-terminated;
+         * bound the print so a corrupt record cannot make printk read
+         * past the field. */
+        pr_info("load_allow_uid, name: %.*s, uid: %d, allow: %d\n", (int)sizeof(profile.key), profile.key,
+                profile.curr_uid, profile.allow_su);
         ksu_set_app_profile(&profile);
     }
     filp_close(fp, 0);

@@ -194,6 +194,48 @@ object Shortcut {
         deleteShortcut(context, "module_webui_$moduleId")
     }
 
+    private const val MAX_SHORTCUT_ICON_BYTES = 8L * 1024 * 1024
+    private val SHORTCUT_ICON_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+    private val MODULE_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
+
+    /** Only module-owned icon files may be read through the root shell. */
+    private fun isSafeShortcutIconPath(path: String): Boolean {
+        val prefix = "/data/adb/modules/"
+        if (!path.startsWith(prefix)) return false
+        val parts = path.removePrefix(prefix).split('/')
+        if (parts.size < 2 || parts.any { it.isEmpty() || it == "." || it == ".." }) return false
+        if (!MODULE_ID_PATTERN.matches(parts[0])) return false
+        val extension = parts.last().substringAfterLast('.', "").lowercase()
+        return extension in SHORTCUT_ICON_EXTENSIONS
+    }
+
+    private fun readCappedIcon(input: java.io.InputStream): ByteArray? {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > MAX_SHORTCUT_ICON_BYTES) return null
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray().takeIf { it.isNotEmpty() }
+    }
+
+    /** Bounds-first decode with downsampling, like the module banner. */
+    private fun decodeShortcutBitmap(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
     fun loadShortcutBitmap(context: Context, iconUri: String?): Bitmap? {
         if (iconUri.isNullOrBlank()) {
             return null
@@ -201,21 +243,26 @@ object Shortcut {
         return try {
             val uri = iconUri.toUri()
             Log.d(TAG, "loadShortcutBitmap: loading bitmap from uri=$uri")
-            val rawBitmap = if (uri.scheme.equals("su", ignoreCase = true)) {
-                val path = uri.path ?: ""
-                if (path.isNotBlank()) {
-                    val shell = getRootShell(true)
-                    val suFile = SuFile(path)
-                    suFile.shell = shell
-                    SuFileInputStream.open(suFile).use { input ->
-                        BitmapFactory.decodeStream(input)
+            val iconBytes = when {
+                uri.scheme.equals("su", ignoreCase = true) -> {
+                    val path = uri.path ?: ""
+                    if (!isSafeShortcutIconPath(path)) {
+                        Log.w(TAG, "loadShortcutBitmap: rejecting unsafe icon path")
+                        null
+                    } else {
+                        val suFile = SuFile(path).apply { shell = getRootShell(true) }
+                        if (!suFile.isFile || suFile.length() !in 1..MAX_SHORTCUT_ICON_BYTES) {
+                            null
+                        } else {
+                            SuFileInputStream.open(suFile).use { readCappedIcon(it) }
+                        }
                     }
-                } else null
-            } else {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    BitmapFactory.decodeStream(input)
                 }
+                uri.scheme.equals("content", ignoreCase = true) ->
+                    context.contentResolver.openInputStream(uri)?.use { readCappedIcon(it) }
+                else -> null
             }
+            val rawBitmap = iconBytes?.let { decodeShortcutBitmap(it) }
             if (rawBitmap != null) {
                 Log.d(TAG, "loadShortcutBitmap: decoded bitmap successfully")
                 val w = rawBitmap.width

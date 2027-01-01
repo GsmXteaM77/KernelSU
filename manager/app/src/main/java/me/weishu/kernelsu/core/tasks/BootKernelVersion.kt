@@ -27,6 +27,9 @@ object BootKernelVersion {
     private const val INITIAL_REMOTE_PROBE = 256L * 1024
     private const val REMOTE_PROBE_GROWTH = 4L
     private const val KMI_SCAN_OVERLAP = 64
+    private const val MAX_KERNEL_SIZE = 512L * 1024 * 1024
+    private const val MAX_PROBE_SIZE = 64L * 1024 * 1024
+    private const val MAX_DECOMPRESSED_SIZE = 64 * 1024 * 1024
 
     // Boot header total sizes per header version (android_bootimg layouts)
     private val HEADER_TOTAL_SIZE = mapOf(
@@ -65,15 +68,16 @@ object BootKernelVersion {
             val header = readRange(channel, 0, HEADER_READ_SIZE.toLong()) ?: return null
             val (kernelOffset, kernelSize) = bootKernelBlock(header) ?: return null
 
-            var probeSize = minOf(INITIAL_KERNEL_PROBE, kernelSize.toLong())
+            val probeLimit = minOf(kernelSize.toLong(), MAX_PROBE_SIZE)
+            var probeSize = minOf(INITIAL_KERNEL_PROBE, probeLimit)
             while (true) {
                 val data = readRange(channel, kernelOffset.toLong(), probeSize) ?: return null
                 parseKmi(data)?.let { return it }
-                if (probeSize >= kernelSize) {
+                if (probeSize >= probeLimit) {
                     decompressPartial(data)?.let { parseKmi(it) }?.let { return it }
                     return null
                 }
-                probeSize = minOf(probeSize * 4, kernelSize.toLong())
+                probeSize = minOf(probeSize * 4, probeLimit)
             }
         }
     }
@@ -82,19 +86,26 @@ object BootKernelVersion {
     fun parseKmiFromBoot(input: InputStream): String? {
         val stream = DataInputStream(input)
         val header = ByteArray(HEADER_READ_SIZE)
-        if (IOUtils.read(stream, header) < header.size) return null
-        val (kernelOffset, kernelSize) = bootKernelBlock(header) ?: return null
-        IOUtils.skipFully(stream, kernelOffset.toLong() - header.size)
+        try {
+            if (IOUtils.read(stream, header) < header.size) return null
+            val (kernelOffset, kernelSize) = bootKernelBlock(header) ?: return null
+            if (kernelOffset < header.size) return null
+            IOUtils.skipFully(stream, kernelOffset.toLong() - header.size)
 
-        var data = ByteArray(minOf(INITIAL_KERNEL_PROBE, kernelSize.toLong()).toInt())
-        var previousSize = 0
-        while (true) {
-            stream.readFully(data, previousSize, data.size - previousSize)
-            parseKmi(data)?.let { return it }
-            decompressPartial(data)?.let { parseKmi(it) }?.let { return it }
-            if (data.size >= kernelSize) return null
-            previousSize = data.size
-            data = data.copyOf(minOf(data.size.toLong() * 4, kernelSize.toLong()).toInt())
+            val probeLimit = minOf(kernelSize.toLong(), MAX_PROBE_SIZE)
+            var data = ByteArray(minOf(INITIAL_KERNEL_PROBE, probeLimit).toInt())
+            var previousSize = 0
+            while (true) {
+                stream.readFully(data, previousSize, data.size - previousSize)
+                parseKmi(data)?.let { return it }
+                decompressPartial(data)?.let { parseKmi(it) }?.let { return it }
+                if (data.size.toLong() >= probeLimit) return null
+                previousSize = data.size
+                data = data.copyOf(minOf(data.size.toLong() * 4, probeLimit).toInt())
+            }
+        } catch (_: IOException) {
+            // Truncated stream (including EOF): KMI is simply unknown.
+            return null
         }
     }
 
@@ -103,7 +114,8 @@ object BootKernelVersion {
      * only the boot header plus a small banner probe.
      */
     fun parseKmiFromBoot(channel: DataSourceChannel): String? {
-        val maxSize = channel.size()
+        val maxSize = minOf(channel.size(), MAX_PROBE_SIZE)
+        if (maxSize <= 0) return null
         var probeSize = minOf(INITIAL_REMOTE_PROBE, maxSize)
         while (true) {
             val data = channel.readFully(0, probeSize) ?: return null
@@ -154,10 +166,14 @@ object BootKernelVersion {
         if (!startsWith(data, BOOT_MAGIC.toByteArray())) return null
         val kernelSize = data.u32le(8)
         val headerVersion = data.u32le(40)
-        if (kernelSize <= 0) return null
+        if (kernelSize <= 0 || kernelSize > MAX_KERNEL_SIZE) return null
         val headerTotal = HEADER_TOTAL_SIZE[headerVersion] ?: return null
         val pageSize = if (headerVersion >= 3) 4096L else data.u32le(36)
-        if (pageSize <= 0) return null
+        // Page size must be a power of two in a sane range; anything else
+        // would misplace the kernel block or overflow the alignment math.
+        if (pageSize < 512 || pageSize > 65536 || (pageSize and (pageSize - 1)) != 0L) {
+            return null
+        }
         return align(headerTotal, pageSize).toInt() to kernelSize.toInt()
     }
 
@@ -226,8 +242,10 @@ object BootKernelVersion {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         try {
-            while (true) {
-                val read = input.read(buffer)
+            while (output.size() < MAX_DECOMPRESSED_SIZE) {
+                val read = input.read(
+                    buffer, 0, minOf(buffer.size, MAX_DECOMPRESSED_SIZE - output.size())
+                )
                 if (read < 0) break
                 output.write(buffer, 0, read)
             }

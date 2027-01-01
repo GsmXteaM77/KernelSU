@@ -63,7 +63,7 @@ class ModuleRepoRepositoryImpl : ModuleRepoRepository {
                 // Revalidate so index, list and detail are never served from different cache ages.
                 .cacheControl(CacheControl.Builder().noCache().build())
                 .build()
-            return ksuApp.okhttpClient.newCall(request).readBody { body ->
+            return ksuApp.okhttpClient.newCall(request).readBody(maxBytes = MAX_DOCUMENT_BYTES) { body ->
                 if (body.contentLength() > MAX_DOCUMENT_BYTES) throw IOException("Document too large: $url")
                 val source = body.source()
                 if (source.request(MAX_DOCUMENT_BYTES + 1)) throw IOException("Document too large: $url")

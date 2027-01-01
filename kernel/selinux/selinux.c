@@ -165,10 +165,16 @@ void cache_sid(void)
  * Fast path: compare task's SID directly against cached value.
  * Falls back to string comparison if cache is not initialized.
  */
-static bool is_sid_match(const struct cred *cred, u32 cached_sid, const char *fallback_context)
+/*
+ * Read a cred's SID without sleeping, so callers in atomic/RCU context
+ * can collect SIDs there and defer the (possibly sleeping) secctx
+ * fallback comparison to sleepable context via is_sid_*() below.
+ * Returns 0 when no SID is available; 0 never matches a real context.
+ */
+u32 ksu_cred_sid(const struct cred *cred)
 {
     if (!cred) {
-        return false;
+        return 0;
     }
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
     const struct task_security_struct *tsec = selinux_cred(cred);
@@ -176,23 +182,53 @@ static bool is_sid_match(const struct cred *cred, u32 cached_sid, const char *fa
     const struct cred_security_struct *tsec = selinux_cred(cred);
 #endif
     if (!tsec) {
+        return 0;
+    }
+    return tsec->sid;
+}
+
+/*
+ * May sleep: when the cached SID is not available yet (before
+ * cache_sid() or if caching failed) this falls back to
+ * __security_secid_to_secctx(), which allocates with GFP_KERNEL.
+ * Never call this (or the is_*() cred wrappers) under a spinlock,
+ * tasklist_lock, or rcu_read_lock().
+ */
+static bool is_sid_match_sid(u32 sid, u32 cached_sid, const char *fallback_context)
+{
+    if (!sid) {
         return false;
     }
 
     // Fast path: use cached SID if available
     if (likely(cached_sid != 0)) {
-        return tsec->sid == cached_sid;
+        return sid == cached_sid;
     }
 
     // Slow path fallback: string comparison (only before cache is initialized)
     struct lsm_context ctx;
     bool result;
-    if (__security_secid_to_secctx(tsec->sid, &ctx)) {
+    if (__security_secid_to_secctx(sid, &ctx)) {
         return false;
     }
     result = strncmp(fallback_context, ctx.context, ctx.len) == 0;
     __security_release_secctx(&ctx);
     return result;
+}
+
+static bool is_sid_match(const struct cred *cred, u32 cached_sid, const char *fallback_context)
+{
+    return is_sid_match_sid(ksu_cred_sid(cred), cached_sid, fallback_context);
+}
+
+bool is_sid_ksu_domain(u32 sid)
+{
+    return is_sid_match_sid(sid, cached_su_sid, KERNEL_SU_CONTEXT);
+}
+
+bool is_sid_adbd(u32 sid)
+{
+    return is_sid_match_sid(sid, cached_adbd_sid, ADBD_CONTEXT);
 }
 
 bool is_task_ksu_domain(const struct cred *cred)

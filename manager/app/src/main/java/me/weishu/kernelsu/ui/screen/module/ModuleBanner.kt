@@ -296,10 +296,18 @@ internal fun moduleBannerMaxBytes(fileName: String): Long =
     if (fileName == "banner.svg") MODULE_BANNER_SVG_MAX_BYTES else MODULE_BANNER_BITMAP_MAX_BYTES
 
 internal fun String.isSafeModuleBannerPath(): Boolean {
-    if (!startsWith("/data/adb/modules/")) return false
-    val fileName = substringAfterLast('/')
+    // Exactly /data/adb/modules/<id>/<banner.*>: no ".", "..", empty
+    // segments, or extra slashes anywhere in the path.
+    val prefix = "/data/adb/modules/"
+    if (!startsWith(prefix)) return false
+    val parts = removePrefix(prefix).split('/')
+    if (parts.size != 2) return false
+    val (moduleId, fileName) = parts
+    if (!MODULE_ID_PATTERN.matches(moduleId)) return false
     return fileName in MODULE_BANNER_FILE_NAMES
 }
+
+private val MODULE_ID_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
 
 private fun readModuleBannerSvg(file: SuFile): ImageBitmap? {
     // Read with a hard cap so a file that grows after the length check

@@ -85,7 +85,7 @@ class Payload(private val channel: DataSourceChannel) {
         partition: PartitionUpdate,
         onProgress: ((String) -> Unit)?,
     ): String? {
-        val ranges = opRanges(partition)
+        val ranges = opRanges(partition) ?: return null
         val firstIndex = ranges.indexOfFirst { it.first == 0L }
         if (firstIndex < 0) return null
         val first = partition.operationsList[firstIndex]
@@ -93,7 +93,7 @@ class Payload(private val channel: DataSourceChannel) {
 
         // Locate the kernel block from the first op's header.
         val header = channel.readFully(
-            dataBase + first.dataOffset,
+            operationDataStart(first) ?: return null,
             minOf(first.dataLength, HEADER_PROBE_LIMIT),
         ) ?: return null
         val headerChunk = decodeChunk(header, first.getType()) ?: return null
@@ -111,7 +111,7 @@ class Payload(private val channel: DataSourceChannel) {
             if (operation.dataLength <= 0 || operation.getType() !in KMI_OPERATION_TYPES) continue
             onProgress?.invoke("- Analyzing boot partition ${index + 1}/$count")
             val data = channel.readFully(
-                dataBase + operation.dataOffset,
+                operationDataStart(operation) ?: continue,
                 minOf(operation.dataLength, KMI_PROBE_LIMIT),
             ) ?: return null
             val chunk = decodeChunk(data, operation.getType()) ?: continue
@@ -136,7 +136,9 @@ class Payload(private val channel: DataSourceChannel) {
             if (type !in KMI_OPERATION_TYPES) continue
 
             val readLength = minOf(operation.dataLength, KMI_PROBE_LIMIT)
-            val data = channel.readFully(dataBase + operation.dataOffset, readLength) ?: return null
+            val data = channel.readFully(
+                operationDataStart(operation) ?: return null, readLength
+            ) ?: return null
             val chunk = decodeChunk(data, type) ?: return null
             prefix.write(chunk)
             BootKernelVersion.parseKmiFromBootData(prefix.toByteArray(), scannedPrefix)
@@ -157,14 +159,44 @@ class Payload(private val channel: DataSourceChannel) {
         }
     }
 
-    private fun opRanges(partition: PartitionUpdate): List<Pair<Long, Long>> {
+    private fun opRanges(partition: PartitionUpdate): List<Pair<Long, Long>>? {
         var offset = 0L
-        return partition.operationsList.map { operation ->
-            val size = operation.dstExtentsList.sumOf { it.numBlocks } * manifest.blockSize
-            val range = offset to (offset + size)
-            offset += size
-            range
+        val ranges = mutableListOf<Pair<Long, Long>>()
+        for (operation in partition.operationsList) {
+            var blocks = 0L
+            for (extent in operation.dstExtentsList) {
+                if (extent.startBlock < 0 || extent.numBlocks < 0) return null
+                blocks = try {
+                    Math.addExact(blocks, extent.numBlocks)
+                } catch (_: ArithmeticException) {
+                    return null
+                }
+            }
+            val size = try {
+                Math.multiplyExact(blocks, manifest.blockSize)
+            } catch (_: ArithmeticException) {
+                return null
+            }
+            val end = try {
+                Math.addExact(offset, size)
+            } catch (_: ArithmeticException) {
+                return null
+            }
+            ranges.add(offset to end)
+            offset = end
         }
+        return ranges
+    }
+
+    /** Absolute start of an operation's data, or null when out of bounds. */
+    private fun operationDataStart(operation: InstallOperation): Long? {
+        if (operation.dataOffset < 0 || operation.dataLength < 0) return null
+        val start = try {
+            Math.addExact(dataBase, operation.dataOffset)
+        } catch (_: ArithmeticException) {
+            return null
+        }
+        return if (start <= channel.size()) start else null
     }
 
     private fun decompressPrefix(data: ByteArray, type: InstallOperation.Type): ByteArray? {
@@ -195,49 +227,65 @@ class Payload(private val channel: DataSourceChannel) {
         return if (output.size() > 0) output.toByteArray() else null
     }
 
+    /** Loops until [buffer] is full; a short read is a truncated payload. */
+    @Throws(IOException::class)
+    private fun readFullyExact(buffer: ByteBuffer) {
+        while (buffer.hasRemaining()) {
+            if (channel.read(buffer) < 0) {
+                throw IOException("Invalid payload: unexpected end of data")
+            }
+        }
+        buffer.flip()
+    }
+
     @Throws(IOException::class)
     private fun readPayloadHeader(): DeltaArchiveManifest {
+        val channelSize = channel.size()
+        if (channelSize < PAYLOAD_HEADER_SIZE) {
+            throw IOException("Invalid payload: file too small")
+        }
         val magicBuffer = ByteBuffer.allocate(4)
-        channel.read(magicBuffer)
-        magicBuffer.flip()
+        readFullyExact(magicBuffer)
         val magic = String(magicBuffer.array())
         if (magic != "CrAU") {
             throw IOException("Invalid payload: invalid magic")
         }
 
         val versionBuffer = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-        channel.read(versionBuffer)
-        versionBuffer.flip()
+        readFullyExact(versionBuffer)
         val version = versionBuffer.long
         if (version != 2L) {
             throw IOException("Invalid payload: unsupported version: $version")
         }
 
         val manifestLenBuffer = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
-        channel.read(manifestLenBuffer)
-        manifestLenBuffer.flip()
+        readFullyExact(manifestLenBuffer)
         val manifestLenLong = manifestLenBuffer.long
-        if (manifestLenLong <= 0 || manifestLenLong > 64L * 1024 * 1024) {
+        if (manifestLenLong <= 0 || manifestLenLong > MAX_MANIFEST_SIZE ||
+            manifestLenLong > channelSize - PAYLOAD_HEADER_SIZE
+        ) {
             throw IOException("Invalid payload: manifest length is invalid")
         }
         val manifestLen = manifestLenLong.toInt()
 
         val manifestSigLenBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN)
-        channel.read(manifestSigLenBuffer)
-        manifestSigLenBuffer.flip()
+        readFullyExact(manifestSigLenBuffer)
         val manifestSigLen = manifestSigLenBuffer.int
-        if (manifestSigLen <= 0) {
+        if (manifestSigLen <= 0 || manifestSigLen > MAX_MANIFEST_SIG_SIZE ||
+            manifestSigLen.toLong() > channelSize - PAYLOAD_HEADER_SIZE - manifestLenLong
+        ) {
             throw IOException("Invalid payload: manifest signature length is invalid")
         }
 
         val manifestBuffer = ByteBuffer.allocate(manifestLen)
-        channel.read(manifestBuffer)
-        manifestBuffer.flip()
+        readFullyExact(manifestBuffer)
         val manifest = DeltaArchiveManifest.parseFrom(manifestBuffer.array())
+        if (manifest.blockSize <= 0 || manifest.blockSize > MAX_BLOCK_SIZE) {
+            throw IOException("Invalid payload: block size is invalid")
+        }
 
-        channel.position(channel.position() + manifestSigLen)
-
-        dataBase = channel.position()
+        dataBase = PAYLOAD_HEADER_SIZE + manifestLenLong + manifestSigLen
+        channel.position(dataBase)
 
         return manifest
     }
@@ -262,7 +310,7 @@ class Payload(private val channel: DataSourceChannel) {
             StandardOpenOption.TRUNCATE_EXISTING
         ).use { outChannel ->
             val size = partition.newPartitionInfo.size
-            if (size <= 0) {
+            if (size <= 0 || size > MAX_PARTITION_SIZE) {
                 throw IOException("Invalid payload: partition size is invalid")
             }
             outChannel.write(ByteBuffer.allocate(1), size - 1)
@@ -272,39 +320,143 @@ class Payload(private val channel: DataSourceChannel) {
                 if (index % 5 == 0 || index == count - 1) {
                     console("- Downloading ${index + 1}/$count")
                 }
-                processOperation(outChannel, operation)
+                processOperation(outChannel, operation, size)
             }
 
             val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = outChannel.map(FileChannel.MapMode.READ_WRITE, 0, size)
-            digest.update(buffer)
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            var offset = 0L
+            while (offset < size) {
+                buffer.clear()
+                buffer.limit(minOf(buffer.capacity().toLong(), size - offset).toInt())
+                val read = outChannel.read(buffer, offset)
+                if (read < 0) throw IOException("Invalid payload: truncated partition image")
+                offset += read
+                buffer.flip()
+                digest.update(buffer)
+            }
             return digest.digest()
         }
     }
 
-    @Throws(IOException::class)
-    private fun processOperation(outChannel: FileChannel, operation: InstallOperation) {
-        val dataType = operation.getType()
-        if (dataType == InstallOperation.Type.ZERO) {
-            return
-        }
+    /**
+     * Writes sequentially across all dst extents of an operation, capping
+     * the total at the extents' combined capacity.
+     */
+    private class ExtentWriter(
+        private val outChannel: FileChannel,
+        private val extents: List<Pair<Long, Long>>, // (byte offset, byte length)
+    ) {
+        val capacity: Long = extents.sumOf { it.second }
+        var bytesWritten: Long = 0
+            private set
+        private var extentIndex = 0
+        private var offsetInExtent = 0L
 
-        if (operation.dataLength < 0 || operation.dataLength > 512L * 1024 * 1024) {
-            throw IOException("Invalid payload: operation data length is invalid")
+        @Throws(IOException::class)
+        fun write(source: ByteBuffer) {
+            while (source.hasRemaining()) {
+                if (extentIndex >= extents.size) {
+                    throw IOException("Invalid payload: operation data exceeds dst extents")
+                }
+                val (extentOffset, extentLength) = extents[extentIndex]
+                val chunk = minOf(source.remaining().toLong(), extentLength - offsetInExtent)
+                if (chunk <= 0) {
+                    extentIndex++
+                    offsetInExtent = 0
+                    continue
+                }
+                val slice = source.duplicate()
+                slice.limit(slice.position() + chunk.toInt())
+                var written = 0L
+                while (slice.hasRemaining()) {
+                    val n = outChannel.write(slice, extentOffset + offsetInExtent + written)
+                    if (n <= 0) throw IOException("Failed to write partition image")
+                    written += n
+                }
+                source.position(source.position() + chunk.toInt())
+                offsetInExtent += chunk
+                bytesWritten += chunk
+                if (offsetInExtent >= extentLength) {
+                    extentIndex++
+                    offsetInExtent = 0
+                }
+            }
         }
+    }
+
+    @Throws(IOException::class)
+    private fun validatedExtents(
+        operation: InstallOperation,
+        partitionSize: Long,
+    ): List<Pair<Long, Long>> {
         if (operation.dstExtentsCount == 0) {
             throw IOException("Invalid payload: operation has no dst extents")
         }
-        val dataBuffer = ByteBuffer.allocate(operation.dataLength.toInt())
-        channel.read(dataBuffer, dataBase + operation.dataOffset)
-        dataBuffer.flip()
+        return operation.dstExtentsList.map { extent ->
+            if (extent.startBlock < 0 || extent.numBlocks <= 0) {
+                throw IOException("Invalid payload: dst extent is invalid")
+            }
+            val offset: Long
+            val length: Long
+            try {
+                offset = Math.multiplyExact(extent.startBlock, manifest.blockSize)
+                length = Math.multiplyExact(extent.numBlocks, manifest.blockSize)
+            } catch (_: ArithmeticException) {
+                throw IOException("Invalid payload: dst extent overflows")
+            }
+            // The final extent may pad past the partition size up to a
+            // whole block; anything further is invalid.
+            val paddedSize = partitionSize + manifest.blockSize - 1
+            if (offset > paddedSize || length > paddedSize - offset) {
+                throw IOException("Invalid payload: dst extent exceeds partition size")
+            }
+            offset to length
+        }
+    }
 
-        val dstExtent = operation.getDstExtents(0)
-        val outOffset = dstExtent.startBlock * manifest.blockSize
+    @Throws(IOException::class)
+    private fun processOperation(
+        outChannel: FileChannel,
+        operation: InstallOperation,
+        partitionSize: Long,
+    ) {
+        val dataType = operation.getType()
+        val writer = ExtentWriter(outChannel, validatedExtents(operation, partitionSize))
+        if (dataType == InstallOperation.Type.ZERO) {
+            // The output file is pre-sized, so extents already read as zero.
+            return
+        }
+
+        if (operation.dataOffset < 0 || operation.dataLength < 0 ||
+            operation.dataLength > MAX_OPERATION_DATA_SIZE
+        ) {
+            throw IOException("Invalid payload: operation data length is invalid")
+        }
+        val dataStart: Long
+        try {
+            dataStart = Math.addExact(dataBase, operation.dataOffset)
+        } catch (_: ArithmeticException) {
+            throw IOException("Invalid payload: operation data offset overflows")
+        }
+        if (dataStart > channel.size() || operation.dataLength > channel.size() - dataStart) {
+            throw IOException("Invalid payload: operation data exceeds payload size")
+        }
+        val dataBuffer = ByteBuffer.allocate(operation.dataLength.toInt())
+        var totalRead = 0
+        while (dataBuffer.hasRemaining()) {
+            val read = channel.read(dataBuffer, dataStart + totalRead)
+            if (read < 0) throw IOException("Invalid payload: truncated operation data")
+            totalRead += read
+        }
+        dataBuffer.flip()
 
         when (dataType) {
             InstallOperation.Type.REPLACE -> {
-                outChannel.write(dataBuffer, outOffset)
+                if (dataBuffer.remaining().toLong() > writer.capacity) {
+                    throw IOException("Invalid payload: operation data exceeds dst extents")
+                }
+                writer.write(dataBuffer)
             }
 
             InstallOperation.Type.REPLACE_BZ, InstallOperation.Type.REPLACE_XZ -> {
@@ -316,10 +468,13 @@ class Payload(private val channel: DataSourceChannel) {
                 }.use { decompressor ->
                     val bytes = ByteArray(8192)
                     var bytesRead: Int
-                    var bytesWritten = 0
                     while (decompressor.read(bytes).also { bytesRead = it } != -1) {
-                        val buffer = ByteBuffer.wrap(bytes, 0, bytesRead)
-                        bytesWritten += outChannel.write(buffer, outOffset + bytesWritten)
+                        if (bytesRead > writer.capacity - writer.bytesWritten) {
+                            throw IOException(
+                                "Invalid payload: decompressed data exceeds dst extents"
+                            )
+                        }
+                        writer.write(ByteBuffer.wrap(bytes, 0, bytesRead))
                     }
                 }
             }
@@ -338,5 +493,11 @@ class Payload(private val channel: DataSourceChannel) {
         )
         private const val KMI_PROBE_LIMIT = 24L * 1024 * 1024
         private const val HEADER_PROBE_LIMIT = 64L * 1024
+        private const val PAYLOAD_HEADER_SIZE = 24L
+        private const val MAX_MANIFEST_SIZE = 64L * 1024 * 1024
+        private const val MAX_MANIFEST_SIG_SIZE = 1024 * 1024
+        private const val MAX_BLOCK_SIZE = 16L * 1024 * 1024
+        private const val MAX_OPERATION_DATA_SIZE = 512L * 1024 * 1024
+        private const val MAX_PARTITION_SIZE = 128L * 1024 * 1024 * 1024
     }
 }

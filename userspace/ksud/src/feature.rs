@@ -60,16 +60,19 @@ pub fn load_binary_config() -> Result<HashMap<u32, u64>> {
     let version = u32::from_le_bytes(version_buf);
 
     if version != FEATURE_VERSION {
-        log::warn!(
-            "Feature config version mismatch: expected {FEATURE_VERSION}, got {version
-            }",
-        );
+        // Do not guess at another version's layout and apply the result.
+        bail!("Unsupported feature config version: expected {FEATURE_VERSION}, got {version}");
     }
 
     let mut count_buf = [0u8; 4];
     file.read_exact(&mut count_buf)
         .with_context(|| "Failed to read count")?;
     let count = u32::from_le_bytes(count_buf);
+    // There are only a handful of features; a huge count is a corrupt file.
+    const MAX_FEATURE_COUNT: u32 = 1024;
+    if count > MAX_FEATURE_COUNT {
+        bail!("Too many features in config: {count} (max {MAX_FEATURE_COUNT})");
+    }
 
     let mut features = HashMap::new();
     for _ in 0..count {
@@ -92,39 +95,65 @@ pub fn load_binary_config() -> Result<HashMap<u32, u64>> {
 }
 
 pub fn save_binary_config(features: &HashMap<u32, u64>) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     crate::utils::ensure_dir_exists(Path::new(defs::WORKING_DIR))?;
 
     let path = Path::new(FEATURE_CONFIG_PATH);
-    let mut file = File::create(path).with_context(|| "Failed to create feature config")?;
+    // Write to a temp file and rename over the config: truncating the
+    // config in place would leave it corrupt if ksud dies mid-write.
+    let temp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let write_result = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp_path)
+            .with_context(|| "Failed to create feature config temp file")?;
 
-    file.write_all(&FEATURE_MAGIC.to_le_bytes())
-        .with_context(|| "Failed to write magic")?;
+        file.write_all(&FEATURE_MAGIC.to_le_bytes())
+            .with_context(|| "Failed to write magic")?;
 
-    file.write_all(&FEATURE_VERSION.to_le_bytes())
-        .with_context(|| "Failed to write version")?;
+        file.write_all(&FEATURE_VERSION.to_le_bytes())
+            .with_context(|| "Failed to write version")?;
 
-    let count = features.len() as u32;
-    file.write_all(&count.to_le_bytes())
-        .with_context(|| "Failed to write count")?;
+        let count = u32::try_from(features.len()).context("too many features to save")?;
+        file.write_all(&count.to_le_bytes())
+            .with_context(|| "Failed to write count")?;
 
-    for (&id, &value) in features {
-        file.write_all(&id.to_le_bytes())
-            .with_context(|| format!("Failed to write feature id {id}"))?;
-        file.write_all(&value.to_le_bytes())
-            .with_context(|| format!("Failed to write feature value for id {id}"))?;
+        for (&id, &value) in features {
+            file.write_all(&id.to_le_bytes())
+                .with_context(|| format!("Failed to write feature id {id}"))?;
+            file.write_all(&value.to_le_bytes())
+                .with_context(|| format!("Failed to write feature value for id {id}"))?;
+        }
+
+        file.sync_all()
+            .with_context(|| "Failed to sync feature config")?;
+        drop(file);
+        std::fs::rename(&temp_path, path).with_context(|| "Failed to replace feature config")?;
+        if let Some(parent) = path.parent()
+            && let Ok(dir) = File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
     }
-
-    file.sync_all()
-        .with_context(|| "Failed to sync feature config")?;
+    write_result?;
 
     log::info!("Saved {} features to config", features.len());
     Ok(())
 }
 
-pub fn apply_config(features: &HashMap<u32, u64>) {
+pub fn apply_config(features: &HashMap<u32, u64>) -> Result<()> {
     log::info!("Applying feature configuration to kernel...");
 
     let mut applied = 0;
+    let mut failures = Vec::new();
     for (&id, &value) in features {
         if is_forced(id) {
             log::info!("Skip feature {id}: forced by boot config");
@@ -138,6 +167,7 @@ pub fn apply_config(features: &HashMap<u32, u64>) {
                 }
                 Err(e) => {
                     log::warn!("Failed to set feature {}: {e}", feature_id.name());
+                    failures.push(format!("{}: {e}", feature_id.name()));
                 }
             },
             None => match crate::ksucalls::set_feature(id, value) {
@@ -147,12 +177,22 @@ pub fn apply_config(features: &HashMap<u32, u64>) {
                 }
                 Err(e) => {
                     log::warn!("Failed to set feature {id}: {e}");
+                    failures.push(format!("{id}: {e}"));
                 }
             },
         }
     }
 
     log::info!("Applied {applied} features successfully");
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "Failed to apply {} feature(s): {}",
+            failures.len(),
+            failures.join(", ")
+        )
+    }
 }
 
 pub fn get_feature(id: &str) -> Result<()> {
@@ -218,8 +258,11 @@ pub fn set_feature(id: &str, value: u64) -> Result<()> {
         );
     }
 
-    // Check if this feature is managed by any module
-    if let Ok(managed_features_map) = crate::module::get_managed_features() {
+    // Check if this feature is managed by any module. Fail closed: if the
+    // managed set cannot be determined, do not bypass the restriction.
+    {
+        let managed_features_map = crate::module::get_managed_features()
+            .context("Failed to determine module-managed features")?;
         // Find which modules manage this feature
         let managing_modules: Vec<&String> = managed_features_map
             .iter()
@@ -328,15 +371,16 @@ pub fn load_config_and_apply() -> Result<()> {
         return Ok(());
     }
 
-    apply_config(&features);
+    apply_config(&features)?;
     println!("Feature configuration loaded and applied");
     Ok(())
 }
 
 pub fn save_config() -> Result<()> {
     // Keep persisted values of forced features, they are in effect again once
-    // the boot config no longer forces them.
-    let mut features = load_binary_config().unwrap_or_default();
+    // the boot config no longer forces them. A corrupt existing config is
+    // an error here instead of being silently replaced and losing them.
+    let mut features = load_binary_config()?;
 
     for feature_id in &FeatureId::ALL {
         let id = *feature_id as u32;
@@ -413,8 +457,12 @@ pub fn init_features() -> Result<()> {
 
     let mut features = load_binary_config()?;
 
-    // Get managed features from active modules and skip them during init
-    if let Ok(managed_features_map) = crate::module::get_managed_features() {
+    // Get managed features from active modules and skip them during init.
+    // If the managed set cannot be determined, do not risk overriding a
+    // module-managed feature with the persisted value.
+    {
+        let managed_features_map = crate::module::get_managed_features()
+            .context("Failed to determine module-managed features")?;
         if !managed_features_map.is_empty() {
             log::info!(
                 "Found {} modules managing features",
@@ -431,7 +479,10 @@ pub fn init_features() -> Result<()> {
                 for feature_name in feature_list {
                     if let Ok(feature_id) = parse_feature_id(feature_name) {
                         let feature_id_u32 = feature_id as u32;
-                        // Remove managed features from config, let modules control them
+                        // Skip managed features for this apply only, let
+                        // modules control them. The persisted value must
+                        // survive: it takes effect again once the module
+                        // no longer manages the feature.
                         if features.remove(&feature_id_u32).is_some() {
                             log::info!(
                                 "  - Skipping managed feature '{feature_name}' (controlled by module: {module_id})",
@@ -449,10 +500,6 @@ pub fn init_features() -> Result<()> {
                 }
             }
         }
-    } else {
-        log::warn!(
-            "Failed to get managed features from modules, continuing with normal initialization"
-        );
     }
 
     if features.is_empty() {
@@ -460,11 +507,8 @@ pub fn init_features() -> Result<()> {
         return Ok(());
     }
 
-    apply_config(&features);
-
-    // Save the configuration (excluding managed features)
-    save_binary_config(&features)?;
-    log::info!("Saved feature configuration to file");
-
-    Ok(())
+    // Deliberately do not save here: `features` has module-managed entries
+    // removed for this apply, and writing it back would permanently delete
+    // their persisted values from the config file.
+    apply_config(&features)
 }

@@ -2153,6 +2153,10 @@ static ssize_t susfs_proc_write(struct file *file, const char __user *buffer, si
 
     if (!capable(CAP_SYS_ADMIN))
         return -EPERM;
+    if (count >= sizeof(buf))
+        /* Reject instead of silently truncating: a truncated path
+         * would register a rule for the wrong prefix. */
+        return -EINVAL;
     if (copy_from_user(buf, buffer, len))
         return -EFAULT;
     buf[len] = '\0';
@@ -2294,9 +2298,12 @@ static int susfs_feature_set(u64 value)
         pr_err("susfs: hook not installed, cannot enable\n");
         return -ENOSYS;
     }
-    if (enable)
+    /* static_key_enable/disable are refcounted: only transition, so a
+     * repeated set of the same value cannot unbalance the count and
+     * leave SusFS stuck on (or drive it below zero). */
+    if (enable && !static_key_enabled(&ksu_susfs_key))
         static_key_enable(&ksu_susfs_key.key);
-    else
+    else if (!enable && static_key_enabled(&ksu_susfs_key))
         static_key_disable(&ksu_susfs_key.key);
     /* The getdents64 filter rides the syscall dispatcher, which only
      * reaches marked tasks. Refresh marks so app processes (uid >=

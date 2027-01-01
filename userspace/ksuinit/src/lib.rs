@@ -312,7 +312,11 @@ fn replace_module_vermagic(buffer: &mut Vec<u8>, required_vermagic: &str) -> Res
     Ok(())
 }
 
-type UndefinedSymbols = HashMap<String, (Sym, usize)>;
+/// Undefined symbols grouped by name. A symbol table may contain several
+/// undefined entries with the same name (e.g. weak + global); every entry
+/// must be bound, so they are kept as a list per name instead of a single
+/// entry that later duplicates would overwrite.
+type UndefinedSymbols = HashMap<String, Vec<(Sym, usize)>>;
 
 /// Collect the undefined symbols of an ELF kernel module, keyed by name, with
 /// the file offset of each symbol table entry.
@@ -320,7 +324,7 @@ fn undefined_symbols(buffer: &[u8]) -> Result<(UndefinedSymbols, goblin::contain
     let elf = Elf::parse(buffer)?;
     let ctx = *elf.syms.ctx();
 
-    let mut unresolved_symbols = HashMap::new();
+    let mut unresolved_symbols: UndefinedSymbols = HashMap::new();
     for (index, sym) in elf.syms.iter().enumerate() {
         if index == 0 {
             continue;
@@ -333,9 +337,18 @@ fn undefined_symbols(buffer: &[u8]) -> Result<(UndefinedSymbols, goblin::contain
         let Some(name) = elf.strtab.get_at(sym.st_name) else {
             continue;
         };
+        if name.is_empty() {
+            continue;
+        }
 
-        let offset = elf.syms.offset() + index * Sym::size_with(elf.syms.ctx());
-        unresolved_symbols.insert(name.to_owned(), (sym, offset));
+        let offset = index
+            .checked_mul(Sym::size_with(elf.syms.ctx()))
+            .and_then(|offset| elf.syms.offset().checked_add(offset))
+            .context("symbol table entry offset overflow")?;
+        unresolved_symbols
+            .entry(name.to_owned())
+            .or_default()
+            .push((sym, offset));
     }
 
     Ok((unresolved_symbols, ctx))
@@ -357,16 +370,19 @@ fn bind_symbol(
 /// match in kallsyms order wins.
 pub fn resolve_kallsyms(names: &[&str]) -> Result<Vec<Option<u64>>> {
     let mut addrs = vec![None; names.len()];
-    let mut pending: HashMap<&str, usize> = names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| (*name, i))
-        .collect();
+    // Duplicate requested names each get their own slot; keying by name to
+    // a single index would leave all but the last duplicate unresolved.
+    let mut pending: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, name) in names.iter().enumerate() {
+        pending.entry(name).or_default().push(i);
+    }
 
     if !pending.is_empty() {
         for_each_kernel_symbols(|(symbol, addr)| {
-            if let Some(i) = pending.remove(symbol.as_str()) {
-                addrs[i] = Some(*addr);
+            if let Some(indices) = pending.remove(symbol.as_str()) {
+                for i in indices {
+                    addrs[i] = Some(*addr);
+                }
             }
 
             Ok(!pending.is_empty())
@@ -407,7 +423,12 @@ where
 
         for (name, addr) in names.iter().zip(addrs) {
             match addr {
-                Some(addr) => bind_symbol(&mut buffer, unresolved_symbols[*name], addr, ctx)?,
+                Some(addr) => {
+                    // Bind every duplicate entry with this name, not just one.
+                    for entry in &unresolved_symbols[*name] {
+                        bind_symbol(&mut buffer, *entry, addr, ctx)?;
+                    }
+                }
                 None => log::warn!("Cannot find symbol: {}", name),
             }
         }

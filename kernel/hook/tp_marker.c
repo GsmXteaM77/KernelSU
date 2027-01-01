@@ -4,6 +4,10 @@
 #include <linux/spinlock.h>
 #include <linux/version.h>
 #include <linux/sched/signal.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+
+#include "klog.h" // IWYU pragma: keep
 
 #include "feature/susfs.h"
 #include "policy/allowlist.h"
@@ -97,35 +101,93 @@ void ksu_unmark_all_process(void)
     handle_process_mark(false);
 }
 
+struct ksu_mark_entry {
+    struct task_struct *task;
+    bool mark;
+};
+
 void ksu_mark_running_process(void)
 {
+    struct ksu_mark_entry *entries = NULL;
     struct task_struct *p, *t;
     unsigned long flags;
+    size_t cap = 256;
+    size_t n = 0;
+    size_t i;
 
-    ksu_tp_marker_lock(&flags);
-    read_lock(&tasklist_lock);
-    for_each_process_thread (p, t) {
-        if (t->pid != 1 && !t->mm) {
-            // skip kernel threads, but always allow pid 1
-            continue;
+    /*
+     * Snapshot the task list first, evaluate marks without holding any
+     * atomic lock, then apply them under tracepoint_reg_lock.
+     *
+     * The previous version evaluated is_task_ksu_domain()/is_zygote()
+     * while holding tracepoint_reg_lock (spinlock) and tasklist_lock.
+     * Before cache_sid() has run (early init calls this before the SID
+     * cache exists) or if SID caching failed, those helpers fall back
+     * to __security_secid_to_secctx(), which allocates with GFP_KERNEL
+     * and may sleep -- sleeping in atomic context.
+     */
+    for (;;) {
+        entries = kvmalloc_array(cap, sizeof(*entries), GFP_KERNEL);
+        if (!entries) {
+            pr_err("ksu_mark_running_process: alloc failed, marks not refreshed\n");
+            return;
         }
-        const struct cred *cred = get_task_cred(t);
+        n = 0;
+        read_lock(&tasklist_lock);
+        for_each_process_thread (p, t) {
+            if (t->pid != 1 && !t->mm) {
+                // skip kernel threads, but always allow pid 1
+                continue;
+            }
+            if (n == cap)
+                break;
+            get_task_struct(t);
+            entries[n].task = t;
+            entries[n].mark = false;
+            n++;
+        }
+        read_unlock(&tasklist_lock);
+        if (n < cap)
+            break;
+        /* Task count grew past the snapshot capacity; retry larger. */
+        for (i = 0; i < n; i++)
+            put_task_struct(entries[i].task);
+        kvfree(entries);
+        entries = NULL;
+        cap *= 2;
+    }
+
+    /* Sleepable context: the secctx fallback may allocate here. */
+    for (i = 0; i < n; i++) {
+        struct task_struct *task = entries[i].task;
+        const struct cred *cred = get_task_cred(task);
         int uid = cred->uid.val;
         bool ksu_root_process = uid == 0 && is_task_ksu_domain(cred);
         bool is_zygote_process = is_zygote(cred);
         bool is_shell = uid == 2000;
         // before boot completed, we shall mark init for marking zygote
-        bool is_init = t->pid == 1;
+        bool is_init = task->pid == 1;
+
         /* While SusFS is ON, app processes must be marked too: its
          * getdents64 listing filter rides the syscall dispatcher, which
          * only reaches marked tasks. Turning SusFS OFF and refreshing
          * restores the standard mark set. */
-        ksu_mark_task(t, ksu_root_process || is_zygote_process || is_shell || is_init || ksu_is_allow_uid(uid) ||
-                             (ksu_susfs_enabled() && uid >= 10000));
+        entries[i].mark = ksu_root_process || is_zygote_process || is_shell || is_init || ksu_is_allow_uid(uid) ||
+                          (ksu_susfs_enabled() && uid >= 10000);
         put_cred(cred);
     }
-    read_unlock(&tasklist_lock);
+
+    /* Apply under the lock so marks stay consistent with
+     * ksu_only_listener changes; that path re-walks tasks and repairs
+     * syscall flags from the marks if it runs after us. */
+    ksu_tp_marker_lock(&flags);
+    for (i = 0; i < n; i++)
+        ksu_mark_task(entries[i].task, entries[i].mark);
     ksu_tp_marker_unlock(&flags);
+
+    for (i = 0; i < n; i++)
+        put_task_struct(entries[i].task);
+    kvfree(entries);
 }
 
 // Get task mark status

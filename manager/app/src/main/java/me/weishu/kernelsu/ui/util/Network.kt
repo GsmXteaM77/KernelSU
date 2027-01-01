@@ -8,6 +8,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -28,11 +29,38 @@ fun isNetworkAvailable(context: Context): Boolean {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
 
+internal const val MAX_JSON_BODY_SIZE = 1024L * 1024
+internal const val MAX_RESPONSE_BODY_SIZE = 2L * 1024 * 1024
+
+/**
+ * Reads [body] fully but aborts once it exceeds [maxBytes], so a hostile
+ * or broken server cannot exhaust memory with an unbounded response.
+ * The returned body is backed by the capped bytes.
+ */
+private fun ResponseBody.capped(maxBytes: Long): ResponseBody {
+    val declared = contentLength()
+    if (declared > maxBytes) throw IOException("Response body too large: $declared bytes")
+    val output = java.io.ByteArrayOutputStream()
+    byteStream().use { input ->
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) throw IOException("Response body too large")
+            output.write(buffer, 0, read)
+        }
+    }
+    return output.toByteArray().toResponseBody(contentType())
+}
+
 internal suspend fun Call.readJson(timeoutMillis: Long? = null): JSONObject =
-    readBody(timeoutMillis) { JSONObject(it.string()) }
+    readBody(timeoutMillis, MAX_JSON_BODY_SIZE) { JSONObject(it.string()) }
 
 internal suspend fun <T> Call.readBody(
     timeoutMillis: Long? = null,
+    maxBytes: Long = MAX_RESPONSE_BODY_SIZE,
     consume: (ResponseBody) -> T,
 ): T = suspendCancellableCoroutine { continuation ->
     // Async calls start this timeout when OkHttp dispatches them.
@@ -47,7 +75,7 @@ internal suspend fun <T> Call.readBody(
             continuation.resumeWith(runCatching {
                 response.use {
                     if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-                    consume(it.body)
+                    consume(it.body.capped(maxBytes))
                 }
             })
         }

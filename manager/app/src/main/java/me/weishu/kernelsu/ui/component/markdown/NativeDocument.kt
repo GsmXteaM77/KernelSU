@@ -18,15 +18,49 @@ internal class NativeDocument private constructor(
 ) {
     companion object {
         fun parse(content: String, isMarkdown: Boolean, lazy: Boolean = true): NativeDocument {
-            val html = if (isMarkdown) markdownRenderer.render(markdownParser.parse(content)) else content
+            return try {
+                parseCapped(content, isMarkdown, lazy)
+            } catch (_: Exception) {
+                emptyDocument()
+            } catch (_: StackOverflowError) {
+                // Deeply nested markup must not crash the reader; callers
+                // render an empty document as the safe fallback.
+                emptyDocument()
+            }
+        }
+
+        private fun emptyDocument() = NativeDocument(emptyList(), emptyList(), emptyMap())
+
+        private fun parseCapped(content: String, isMarkdown: Boolean, lazy: Boolean): NativeDocument {
+            val capped = if (content.length > MAX_DOCUMENT_CHARS) {
+                content.substring(0, MAX_DOCUMENT_CHARS)
+            } else {
+                content
+            }
+            val html = if (isMarkdown) markdownRenderer.render(markdownParser.parse(capped)) else capped
             val body = Jsoup.parseBodyFragment(html).body()
             body.select("script,style,iframe,object,embed,form,textarea,select,button,math,audio,video,canvas,template,applet,noscript,dialog").remove()
+            pruneDeepNodes(body)
             val blocks = documentBlocks(body.childNodes())
             val layout = DocumentLayout()
             blocks.forEachIndexed { index, block ->
                 if (lazy) layout.append(block) else layout.indexBlock(block, index)
             }
             return NativeDocument(blocks, layout.items, layout.anchors)
+        }
+
+        /** Iteratively removes nodes nested deeper than [MAX_NODE_DEPTH]. */
+        private fun pruneDeepNodes(root: Node) {
+            val stack = java.util.ArrayDeque<Pair<Node, Int>>()
+            root.childNodes().forEach { stack.addLast(it to 1) }
+            while (stack.isNotEmpty()) {
+                val (node, depth) = stack.removeLast()
+                if (depth > MAX_NODE_DEPTH) {
+                    node.remove()
+                    continue
+                }
+                node.childNodes().forEach { stack.addLast(it to depth + 1) }
+            }
         }
     }
 }
@@ -57,18 +91,21 @@ internal class DocumentDestination(
 )
 
 private const val MIN_LAZY_LIST_ROWS = 16
+private const val MAX_DOCUMENT_CHARS = 2 * 1024 * 1024
+private const val MAX_NODE_DEPTH = 64
 
 private class DocumentLayout {
     val items = mutableListOf<DocumentLazyItem>()
     val anchors = mutableMapOf<String, DocumentDestination>()
 
-    fun append(block: List<Node>, containers: List<Element> = emptyList()) {
+    fun append(block: List<Node>, containers: List<Element> = emptyList(), depth: Int = 0) {
+        if (depth > MAX_NODE_DEPTH) return
         val element = block.singleOrNull() as? Element
         val tag = element?.normalName()
         if (element != null) {
             when (tag) {
                 "div", "section" -> {
-                    if ((tag != "div" || !element.hasClass("markdown-alert")) && appendContainer(element, containers)) return
+                    if ((tag != "div" || !element.hasClass("markdown-alert")) && appendContainer(element, containers, depth)) return
                 }
                 "ol", "ul" -> if (appendList(element, containers)) return
             }
@@ -79,7 +116,7 @@ private class DocumentLayout {
         items.add(DocumentLazyItem.Block(block, containers, tablePlan))
     }
 
-    private fun appendContainer(container: Element, ancestors: List<Element>): Boolean {
+    private fun appendContainer(container: Element, ancestors: List<Element>, depth: Int): Boolean {
         val children = documentBlocks(container.childNodes())
         if (children.isEmpty()) return false
 
@@ -89,7 +126,7 @@ private class DocumentLayout {
         } else {
             ancestors
         }
-        for (child in children) append(child, containers)
+        for (child in children) append(child, containers, depth + 1)
         return true
     }
 
@@ -118,13 +155,13 @@ private class DocumentLayout {
         for (node in block) indexNode(node, blockIndex, emptyList())
     }
 
-    private fun indexNode(node: Node, blockIndex: Int, disclosures: List<Element>) {
-        if (node !is Element) return
+    private fun indexNode(node: Node, blockIndex: Int, disclosures: List<Element>, depth: Int = 0) {
+        if (node !is Element || depth > MAX_NODE_DEPTH) return
         indexAnchor(node, blockIndex, disclosures)
         val isDisclosure = node.normalName() == "details"
         val summary = if (isDisclosure) node.children().firstOrNull { it.normalName() == "summary" } else null
         val nested = if (isDisclosure) disclosures + node else disclosures
-        for (child in node.childNodes()) indexNode(child, blockIndex, if (child === summary) disclosures else nested)
+        for (child in node.childNodes()) indexNode(child, blockIndex, if (child === summary) disclosures else nested, depth + 1)
     }
 
     private fun indexAnchor(element: Element, blockIndex: Int, disclosures: List<Element>, anchorAtItemStart: Boolean = false) {

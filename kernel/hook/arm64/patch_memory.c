@@ -125,31 +125,62 @@ struct patch_text_info {
 // Runs under stop_machine; propagate errors without console output.
 static int ksu_patch_text_nosync(void *dst, void *src, size_t len, int flags)
 {
-    unsigned long p = (unsigned long)dst;
-    int ret;
+    unsigned long addr = (unsigned long)dst;
+    const u8 *from = src;
+    size_t remaining = len;
+    size_t off;
 
-    int phy_err;
-    unsigned long phy = phys_from_virt(p, &phy_err);
-    if (phy_err) {
-        ret = phy_err;
-        goto err;
+    /*
+     * The fixmap maps exactly one page, so a patch crossing a page
+     * boundary must be copied in per-page chunks (as the riscv64
+     * implementation already does). Copying the whole length through
+     * one mapping runs past the fixmap page into an adjacent slot or
+     * unmapped space, and copy_to_kernel_nofault() can then report
+     * -EFAULT after a partial write.
+     *
+     * Preflight every page first so an unmapped later page cannot
+     * leave a partially applied patch; page tables are stable under
+     * stop_machine.
+     */
+    for (off = 0; off < len;) {
+        size_t chunk = PAGE_SIZE - offset_in_page(addr + off);
+        int phy_err;
+
+        if (chunk > len - off)
+            chunk = len - off;
+        phys_from_virt(addr + off, &phy_err);
+        if (phy_err)
+            return phy_err;
+        off += chunk;
     }
 
-    void *map = set_fixmap_offset(FIX_TEXT_POKE0, phy);
+    while (remaining) {
+        size_t chunk = PAGE_SIZE - offset_in_page(addr);
+        int phy_err;
+        unsigned long phy;
+        void *map;
+        int ret;
 
-    ret = (int)copy_to_kernel_nofault(map, src, len);
-
-    clear_fixmap(FIX_TEXT_POKE0);
-
-    if (!ret) {
-        if (flags & KSU_PATCH_TEXT_FLUSH_ICACHE)
-            ksu_flush_icache((uintptr_t)dst, (uintptr_t)dst + len);
-        if (flags & KSU_PATCH_TEXT_FLUSH_DCACHE)
-            ksu_flush_dcache(dst, len);
+        if (chunk > remaining)
+            chunk = remaining;
+        phy = phys_from_virt(addr, &phy_err);
+        if (phy_err)
+            return phy_err;
+        map = set_fixmap_offset(FIX_TEXT_POKE0, phy);
+        ret = (int)copy_to_kernel_nofault(map, from, chunk);
+        clear_fixmap(FIX_TEXT_POKE0);
+        if (ret)
+            return ret;
+        addr += chunk;
+        from += chunk;
+        remaining -= chunk;
     }
 
-err:
-    return ret;
+    if (flags & KSU_PATCH_TEXT_FLUSH_ICACHE)
+        ksu_flush_icache((uintptr_t)dst, (uintptr_t)dst + len);
+    if (flags & KSU_PATCH_TEXT_FLUSH_DCACHE)
+        ksu_flush_dcache(dst, len);
+    return 0;
 }
 
 static int ksu_patch_text_cb(void *arg)
@@ -179,6 +210,10 @@ int ksu_patch_text(void *dst, void *src, size_t len, int flags)
 {
     int ret;
 
+    if (!len)
+        return 0;
+    if (!dst || !src || (unsigned long)dst + len < (unsigned long)dst)
+        return -EINVAL;
     if (static_branch_unlikely(&ksu_rkp_key) && len == sizeof(void *))
         return ksu_rkp_branch_patch(dst, src);
 

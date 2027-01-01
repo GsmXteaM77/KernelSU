@@ -668,7 +668,7 @@ private suspend fun loadDocumentImage(reference: ImageReference): DocumentImageF
                 }
                 is ImageReference.Network -> {
                     val request = Request.Builder().url(reference.url).tag(ImageReference.Network::class.java, reference).build()
-                    documentImageClient.newCall(request).readBody { body ->
+                    documentImageClient.newCall(request).readBody(maxBytes = MAX_IMAGE_BYTES) { body ->
                         val contentType = body.contentType()
                         val svg = if (contentType?.type == "image") contentType.subtype == "svg+xml"
                         else reference.url.encodedPath.endsWith(".svg", ignoreCase = true)

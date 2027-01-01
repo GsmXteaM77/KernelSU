@@ -8,7 +8,7 @@ use libc::c_int;
 use log::error;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::{cmp::Ordering, env, io};
+use std::{env, io};
 use std::{
     ffi::{CStr, CString},
     process::Command,
@@ -27,7 +27,8 @@ pub fn grant_root(global_mnt: bool) -> Result<()> {
     let command = unsafe {
         command.pre_exec(move || {
             if global_mnt {
-                let _ = utils::switch_mnt_ns(1);
+                utils::switch_mnt_ns(1)
+                    .map_err(|e| std::io::Error::other(format!("switch mount namespace: {e:#}")))?;
             }
             Result::Ok(())
         })
@@ -106,6 +107,159 @@ fn wrap_tty(fd: c_int) {
     }
 }
 
+/// Pre-scan su arguments into (args for getopts, executable, exec_args).
+///
+/// Supported shapes, matching the historical behaviour:
+/// - `su [options] [-] [user]`            interactive shell
+/// - `su [options] [user] -c cmd args...` everything after -c is the command
+/// - `su [options] user executable args...` run executable directly
+///
+/// The previous windows(3) heuristic mistook option values for the user
+/// when options were combined or attached (`-ls /bin/sh root cmd` ran
+/// `root` as the executable, `-s/bin/sh root cmd` silently dropped `cmd`),
+/// so options are now scanned properly: value options (c/g/G/s/Z and the
+/// long forms) consume their value, attached or separate, and only the
+/// second free token is the executable. Note `su -c cmd user` remains
+/// ambiguous with `su -c cmd args...` and keeps the historical meaning
+/// (the whole rest is the command); put the user before -c to switch user.
+fn prescan_su_args(
+    env_args: &[String],
+) -> (Vec<String>, Option<String>, Option<Vec<String>>) {
+    const LONG_VALUE_OPTS: [&str; 5] = ["command", "group", "supp-group", "shell", "context"];
+
+    let mut args: Vec<String> = env_args.iter().take(1).cloned().collect();
+    let mut user_seen = false;
+    let mut i = 1;
+    while i < env_args.len() {
+        let arg = &env_args[i];
+
+        // A free token: first is the user, second is the executable.
+        let mut free_token = |args: &mut Vec<String>, user_seen: &mut bool| -> bool {
+            if *user_seen {
+                false
+            } else {
+                *user_seen = true;
+                args.push(arg.clone());
+                true
+            }
+        };
+
+        if arg == "--" {
+            // Everything after -- is free: [user [executable args...]]
+            i += 1;
+            while i < env_args.len() {
+                if user_seen {
+                    return (
+                        args,
+                        Some(env_args[i].clone()),
+                        Some(env_args[i + 1..].to_vec()),
+                    );
+                }
+                user_seen = true;
+                args.push(env_args[i].clone());
+                i += 1;
+            }
+            break;
+        }
+
+        if arg == "-" && !user_seen {
+            // Login shell marker, the user may still follow.
+            args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+
+        if !arg.starts_with('-') || arg == "-" {
+            if free_token(&mut args, &mut user_seen) {
+                i += 1;
+                continue;
+            }
+            return (args, Some(arg.clone()), Some(env_args[i + 1..].to_vec()));
+        }
+
+        // Legacy combined forms rewritten before getopts below.
+        if arg == "-mm" || arg == "-cn" {
+            args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (long, None),
+            };
+            if LONG_VALUE_OPTS.contains(&name) {
+                if name == "command" {
+                    let mut command: Vec<String> = attached.into_iter().collect();
+                    command.extend_from_slice(&env_args[i + 1..]);
+                    args.push("-c".to_string());
+                    if !command.is_empty() {
+                        args.push(command.join(" "));
+                    }
+                    return (args, None, None);
+                }
+                args.push(arg.clone());
+                i += 1;
+                if attached.is_none() && i < env_args.len() {
+                    args.push(env_args[i].clone());
+                    i += 1;
+                }
+                continue;
+            }
+            args.push(arg.clone());
+            i += 1;
+            continue;
+        }
+
+        // Short option cluster, e.g. -lp, -ls /bin/sh, -s/bin/sh, -lc cmd.
+        let cluster: Vec<char> = arg[1..].chars().collect();
+        let mut consumed_next = false;
+        let mut command: Option<(Option<String>, Vec<String>)> = None;
+        for (pos, ch) in cluster.iter().enumerate() {
+            if !matches!(ch, 'c' | 'g' | 'G' | 's' | 'Z') {
+                continue;
+            }
+            // Value option: the rest of the cluster is its value, or the
+            // next argv token when nothing is attached.
+            let attached: String = cluster[pos + 1..].iter().collect();
+            if *ch == 'c' {
+                let mut parts: Vec<String> = Vec::new();
+                if !attached.is_empty() {
+                    parts.push(attached);
+                }
+                parts.extend_from_slice(&env_args[i + 1..]);
+                // Flags before c in the cluster (e.g. -lc) still apply.
+                let prefix = (pos > 0).then(|| {
+                    format!("-{}", cluster[..pos].iter().collect::<String>())
+                });
+                command = Some((prefix, parts));
+            } else if attached.is_empty() && i + 1 < env_args.len() {
+                consumed_next = true;
+            }
+            break;
+        }
+        if let Some((prefix, command)) = command {
+            if let Some(prefix) = prefix {
+                args.push(prefix);
+            }
+            args.push("-c".to_string());
+            if !command.is_empty() {
+                args.push(command.join(" "));
+            }
+            return (args, None, None);
+        }
+        args.push(arg.clone());
+        i += 1;
+        if consumed_next {
+            args.push(env_args[i].clone());
+            i += 1;
+        }
+    }
+
+    (args, None, None)
+}
+
 #[allow(clippy::similar_names)]
 pub fn root_shell() -> Result<()> {
     // The kernel has already applied the selected root profile.
@@ -115,46 +269,15 @@ pub fn root_shell() -> Result<()> {
     // leak into the target shell, including when fd wrapping is disabled.
     ksucalls::claim_inherited_driver_fd().context("claim inherited KernelSU driver fd")?;
 
-    let env_args: Vec<String> = env::args().collect();
-    let program = env_args[0].clone();
-    let mut executable: Option<String> = None;
-    let mut exec_args: Option<Vec<String>> = None;
-    let first_option_c = env_args
-        .iter()
-        .position(|arg| arg == "-c")
-        .unwrap_or(usize::MAX);
-    let first_non_option = env_args
-        .windows(3)
-        .position(|arg| {
-            !arg[1].starts_with('-')
-                && !arg[2].starts_with('-')
-                && !(arg[0].starts_with("-g")
-                    || arg[0].starts_with("-G")
-                    || arg[0].starts_with("-s")
-                    || arg[0].starts_with("-Z")
-                    || arg[0] == "--group"
-                    || arg[0] == "--supp-group="
-                    || arg[0] == "--shell="
-                    || arg[0] == "--context=")
+    // env::args() panics on non-UTF-8 argv; report it as an error instead.
+    let env_args: Vec<String> = env::args_os()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| anyhow!("su arguments must be valid UTF-8"))
         })
-        .map_or(usize::MAX, |idx| idx + 1);
-    let args = match first_non_option.cmp(&first_option_c) {
-        Ordering::Equal => env_args,
-        Ordering::Less => {
-            executable = Some(env_args[first_non_option + 1].clone());
-            exec_args = Some(env_args[first_non_option + 2..].to_vec());
-            env_args[..=first_non_option].to_vec()
-        }
-        Ordering::Greater => {
-            let rest = env_args[first_option_c + 1..].to_vec();
-            let mut new_args = env_args[..first_option_c].to_vec();
-            new_args.push("-c".to_string());
-            if !rest.is_empty() {
-                new_args.push(rest.join(" "));
-            }
-            new_args
-        }
-    };
+        .collect::<Result<Vec<_>>>()?;
+    let program = env_args.first().cloned().unwrap_or_default();
+    let (args, executable, exec_args) = prescan_su_args(&env_args);
 
     let mut opts = Options::new();
     opts.optopt(
@@ -334,9 +457,10 @@ pub fn root_shell() -> Result<()> {
     umask(0o22);
     utils::switch_cgroups();
 
-    // switch to global mount namespace
+    // Switch to global mount namespace. -M was explicitly requested, so
+    // failing to switch is an error, not a silent fallback.
     if mount_master {
-        let _ = utils::switch_mnt_ns(1);
+        utils::switch_mnt_ns(1).context("switch to global mount namespace")?;
     }
 
     if use_fd_wrapper {

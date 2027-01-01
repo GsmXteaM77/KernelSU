@@ -296,32 +296,57 @@ static void ksu_wrapper_show_fdinfo(struct seq_file *m, struct file *f)
     }
 }
 
-// https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/fs/read_write.c;l=1593-1606;drc=398da7defe218d3e51b0f3bdff75147e28125b60
+/*
+ * VFS dispatches copy_file_range through file_in->f_op and
+ * remap_file_range through file_in->f_op (clone) or file_out->f_op
+ * (REMAP_FILE_DEDUP). The wrapper is therefore not necessarily
+ * file_out: the previous copy_file_range implementation always
+ * treated file_out->private_data as a ksu_file_wrapper, which is a
+ * NULL dereference / type confusion when copying from a wrapper fd
+ * to a regular fd (the common direction). Unwrap whichever side is
+ * actually a wrapper (identified by its f_op entry) and pass the
+ * other side through unchanged.
+ */
+static ssize_t ksu_wrapper_copy_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,
+                                           size_t len, unsigned int flags);
+static loff_t ksu_wrapper_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,
+                                           loff_t len, unsigned int remap_flags);
+
+static struct file *ksu_wrapper_unwrap_copy(struct file *file)
+{
+    if (file->f_op && file->f_op->copy_file_range == ksu_wrapper_copy_file_range)
+        return ((struct ksu_file_wrapper *)file->private_data)->orig;
+    return file;
+}
+
 static ssize_t ksu_wrapper_copy_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,
                                            size_t len, unsigned int flags)
 {
-    struct ksu_file_wrapper *data = file_out->private_data;
-    struct file *orig = data->orig;
-    return orig->f_op->copy_file_range(file_in, pos_in, orig, pos_out, len, flags);
+    struct file *orig_in = ksu_wrapper_unwrap_copy(file_in);
+    struct file *orig_out = ksu_wrapper_unwrap_copy(file_out);
+
+    /* file_in is the wrapper VFS dispatched through, and the wrapper
+     * only exposes copy_file_range when the original file has one. */
+    return orig_in->f_op->copy_file_range(orig_in, pos_in, orig_out, pos_out, len, flags);
 }
 
-// no REMAP_FILE_DEDUP: use file_in
-// https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/fs/read_write.c;l=1598-1599;drc=398da7defe218d3e51b0f3bdff75147e28125b60
-// https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/fs/remap_range.c;l=403-404;drc=398da7defe218d3e51b0f3bdff75147e28125b60
-// REMAP_FILE_DEDUP: use file_out
-// https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/fs/remap_range.c;l=483-484;drc=398da7defe218d3e51b0f3bdff75147e28125b60
+static struct file *ksu_wrapper_unwrap_remap(struct file *file)
+{
+    if (file->f_op && file->f_op->remap_file_range == ksu_wrapper_remap_file_range)
+        return ((struct ksu_file_wrapper *)file->private_data)->orig;
+    return file;
+}
+
 static loff_t ksu_wrapper_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,
                                            loff_t len, unsigned int remap_flags)
 {
-    if (remap_flags & REMAP_FILE_DEDUP) {
-        struct ksu_file_wrapper *data = file_out->private_data;
-        struct file *orig = data->orig;
-        return orig->f_op->remap_file_range(file_in, pos_in, orig, pos_out, len, remap_flags);
-    } else {
-        struct ksu_file_wrapper *data = file_in->private_data;
-        struct file *orig = data->orig;
-        return orig->f_op->remap_file_range(orig, pos_in, file_out, pos_out, len, remap_flags);
-    }
+    struct file *orig_in = ksu_wrapper_unwrap_remap(file_in);
+    struct file *orig_out = ksu_wrapper_unwrap_remap(file_out);
+    struct file *dispatch = orig_in != file_in ? orig_in : orig_out;
+
+    /* Whichever side was the wrapper, its original has remap_file_range
+     * (the wrapper only exposes it then). */
+    return dispatch->f_op->remap_file_range(orig_in, pos_in, orig_out, pos_out, len, remap_flags);
 }
 
 static int ksu_wrapper_fadvise(struct file *fp, loff_t off1, loff_t off2, int flags)
