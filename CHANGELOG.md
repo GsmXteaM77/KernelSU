@@ -4,6 +4,26 @@ Semua perubahan penting fork Samsung ini dicatat di sini.
 
 ## Belum dirilis
 
+<a id="samsung-v2.18"></a>
+
+## [samsung-v2.18](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.18) — 2027-01-01
+
+### Diperbaiki
+
+- **Audit menyeluruh pertama**: overflow buffer JNI Manager pada profil aplikasi, SusFS `inode_permission` yang melewati SELinux selama jendela init, kebocoran FD driver `su` ke shell tujuan, parser `module.prop` yang bisa membuat penghapusan keluar direktori modul, bridge root WebUI yang bocor ke situs eksternal, parser payload OTA, dan password signing yang tercetak ke log CI.
+- **Audit menyeluruh lanjutan** (56 file): leak dan use-after-free `add_type()` sepolicy, `tp_marker` yang tidur di atomic context, `ksu_patch_text` yang belum chunk per-page, backup boot gagal yang kini membatalkan flash, parser sepolicy yang tidak lagi menelan rule gagal diam-diam, shell injection magica, nilai persisten feature yang terhapus saat init, hardening parser OTA/Manager, dan kredensial Telegram hardcoded di ksubot yang dipindah ke environment.
+- Perbaikan compile sesudahnya: header `linux/mm.h` untuk LKM kernel lama, pattern `Ok` dan trait `Read` di ksud, serta pengenalan fd driver `anon_inode:[ksu_driver]` agar status root Manager terdeteksi.
+
+### Diuji
+
+- Build Manager run #119 hijau semua, termasuk ksud, ksuinit, dan LKM 9 varian KMI.
+- Uji perangkat Samsung Galaxy Tab A9 4G SM-X115 lolos lengkap: status root aktif, simpan profil aplikasi, tautan eksternal WebUI terbuka di browser, install modul dari ZIP, dan `su` turun UID 0 ke 2000 dengan shell tetap jalan.
+
+### Catatan
+
+- Kredensial Telegram lama yang pernah ada di kode wajib dirotasi pemilik karena masih ada di riwayat git; workflow harus menyediakan secret environment baru.
+- Manager rilis terpasang menimpa Manager sebelumnya; late-load `android16-6.12_kernelsu.ko` dari rilis ini untuk fitur kernel terbaru.
+
 <a id="samsung-v2.17"></a>
 
 ## [samsung-v2.17](https://github.com/GsmXteaM77/KernelSU/releases/tag/samsung-v2.17) — 2026-12-31
