@@ -5,6 +5,7 @@
 #include <linux/version.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
+#include <linux/mm.h>
 #include <linux/vmalloc.h>
 
 #include "klog.h" // IWYU pragma: keep
