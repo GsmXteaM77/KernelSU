@@ -71,17 +71,12 @@ inline fun <T> withNewRootShell(
     return createRootShell(globalMnt).use(block)
 }
 
-fun Uri.getFileName(context: Context): String? {
-    var fileName: String? = null
-    val contentResolver: ContentResolver = context.contentResolver
-    val cursor: Cursor? = contentResolver.query(this, null, null, null, null)
-    cursor?.use {
-        if (it.moveToFirst()) {
-            fileName = it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-        }
+fun Uri.getFileName(context: Context): String? = runCatching {
+    context.contentResolver.query(this, null, null, null, null)?.use { cursor ->
+        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
     }
-    return fileName
-}
+}.getOrNull() ?: lastPathSegment
 
 fun createRootShell(globalMnt: Boolean = false): Shell {
     Shell.enableVerboseLogging = BuildConfig.DEBUG
@@ -171,9 +166,9 @@ fun getSuperuserCount(): Int {
 
 fun toggleModule(id: String, enable: Boolean): Boolean {
     val cmd = if (enable) {
-        "module enable $id"
+        "module enable ${id.shellQuote()}"
     } else {
-        "module disable $id"
+        "module disable ${id.shellQuote()}"
     }
     val result = execKsud(cmd, true)
     Log.i(TAG, "$cmd result: $result")
@@ -181,14 +176,14 @@ fun toggleModule(id: String, enable: Boolean): Boolean {
 }
 
 fun undoUninstallModule(id: String): Boolean {
-    val cmd = "module undo-uninstall $id"
+    val cmd = "module undo-uninstall ${id.shellQuote()}"
     val result = execKsud(cmd, true)
     Log.i(TAG, "undo uninstall module $id result: $result")
     return result
 }
 
 fun uninstallModule(id: String): Boolean {
-    val cmd = "module uninstall $id"
+    val cmd = "module uninstall ${id.shellQuote()}"
     val result = execKsud(cmd, true)
     Log.i(TAG, "uninstall module $id result: $result")
     return result
@@ -235,7 +230,8 @@ fun flashModule(
         try {
             val input = ksuApp.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open $uri")
             input.use { copyForInstall(it, file, expected) }
-        } catch (e: IOException) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w("KernelSU", "module $uri not installed: ${e.message}")
             if (e is DownloadVerificationException) {
                 // Corrupted or tampered after download: never keep it around for a retry.
@@ -361,8 +357,9 @@ sealed class LkmSelection : Parcelable {
 private fun writeLkmFile(lkm: LkmSelection): File? {
     if (lkm !is LkmSelection.LkmUri) return null
     val file = File(ksuApp.cacheDir, "kernelsu-tmp-lkm.ko")
-    ksuApp.contentResolver.openInputStream(lkm.uri)?.use { input ->
-        file.outputStream().use { output -> input.copyTo(output) }
+    val input = ksuApp.contentResolver.openInputStream(lkm.uri) ?: return null
+    input.use { stream ->
+        file.outputStream().use { output -> stream.copyTo(output) }
     }
     return file
 }
@@ -391,14 +388,17 @@ fun installBoot(
     val resolver = ksuApp.contentResolver
 
     val bootFile = bootUri?.let { uri ->
-        with(resolver.openInputStream(uri)) {
+        resolver.openInputStream(uri)?.use { input ->
             val bootFile = File(ksuApp.cacheDir, "boot.img")
-            bootFile.outputStream().use { output ->
-                this?.copyTo(output)
-            }
-
+            bootFile.outputStream().use { output -> input.copyTo(output) }
             bootFile
         }
+    }
+
+    if (bootUri != null && bootFile == null) {
+        val message = "! Failed to read boot image"
+        onStderr(message)
+        return FlashResult(1, message, false)
     }
 
     var cmd = "boot-patch"

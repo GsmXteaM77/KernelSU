@@ -16,7 +16,7 @@ VERSION = os.environ.get("VERSION")
 BRANCH = os.environ.get("BRANCH")
 RUN_URL = os.environ.get("RUN_URL")
 
-GITHUB_EVENT = json.loads(os.environ.get("GITHUB_EVENT"))
+GITHUB_EVENT = json.loads(os.environ.get("GITHUB_EVENT") or "{}")
 
 if 'commits' in GITHUB_EVENT:
     commits = GITHUB_EVENT['commits']
@@ -29,7 +29,7 @@ if 'commits' in GITHUB_EVENT:
             msg += ' [..]'
         if len(msg) > 100:
             msg = msg[:97] + '...'
-        msg += ' by ' + commit['author']['username']
+        msg += ' by ' + (commit.get('author') or {}).get('username', 'unknown')
         if len(msg) + 1 + len(commit_message) > 600:
             commit_message = f'(other {i} commits)\n{commit_message}'
             break
@@ -38,7 +38,7 @@ if 'commits' in GITHUB_EVENT:
         i -= 1
     commit_message = f'```\n{commit_message.strip()}\n```'
 elif 'head_commit' in GITHUB_EVENT:
-    msg = GITHUB_EVENT["head_commt"]["msg"]
+    msg = GITHUB_EVENT["head_commit"]["message"]
     if len(msg) > 256:
         msg = msg[:253] + '...'
     commit_message = f'```\n{msg.strip()}\n```\n'
@@ -73,7 +73,7 @@ def get_caption():
         run_url=RUN_URL,
     )
     if len(msg) > 1024:
-        msg = COMMIT_URL
+        msg = commit_line + f"[Workflow run]({RUN_URL})"
     if BRANCH == "dev":
         msg += "\n⚠️⚠️**DEV VERSION, PLEASE BACKUP BEFORE INSTALLATION**⚠️⚠️"
         msg += "\n⚠️⚠️**测试版，安装前请备份**⚠️⚠️"
@@ -142,3 +142,4 @@ if __name__ == "__main__":
         asyncio.run(main())
     except Exception as e:
         print(f"[-] An error occurred: {e}")
+        raise SystemExit(1)

@@ -109,9 +109,16 @@ static uint64_t capListToBits(JNIEnv *env, jobject list) {
     auto integerCls = env->FindClass("java/lang/Integer");
     auto intValue = env->GetMethodID(integerCls, "intValue", "()I");
     uint64_t result = 0;
+    if (listSize < 0 || listSize > CAP_LAST_CAP + 1) {
+        return 0;
+    }
     for (int i = 0; i < listSize; ++i) {
         auto integer = env->CallObjectMethod(list, get, i);
+        if (!integer) {
+            continue;
+        }
         int data = env->CallIntMethod(integer, intValue);
+        env->DeleteLocalRef(integer);
 
         if (cap_valid(data)) {
             result |= (1ULL << data);
@@ -134,7 +141,10 @@ static void fillArrayWithList(JNIEnv *env, jobject list, int *data, int count) {
     auto intValue = env->GetMethodID(integerCls, "intValue", "()I");
     for (int i = 0; i < count; ++i) {
         auto integer = env->CallObjectMethod(list, get, i);
-        data[i] = env->CallIntMethod(integer, intValue);
+        data[i] = integer ? env->CallIntMethod(integer, intValue) : 0;
+        if (integer) {
+            env->DeleteLocalRef(integer);
+        }
     }
 }
 
@@ -256,6 +266,9 @@ Java_me_weishu_kernelsu_Natives_getAppProfile(JNIEnv *env, jobject, jstring pkg,
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_me_weishu_kernelsu_Natives_setAppProfile(JNIEnv *env, jobject clazz, jobject profile) {
+    if (!profile) {
+        return false;
+    }
     auto cls = env->FindClass("me/weishu/kernelsu/Natives$Profile");
 
     auto keyField = env->GetFieldID(cls, "name", "Ljava/lang/String;");
@@ -452,8 +465,16 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_me_weishu_kernelsu_magica_AppZygotePreload_forkDontCareAndExecKsud(JNIEnv *env, jclass clazz,
                                                                         jstring ksud_path, jstring pkg_name) {
+    if (!ksud_path || !pkg_name) {
+        return;
+    }
     auto path = env->GetStringUTFChars(ksud_path, nullptr);
     auto pkg = env->GetStringUTFChars(pkg_name, nullptr);
+    if (!path || !pkg) {
+        if (path) env->ReleaseStringUTFChars(ksud_path, path);
+        if (pkg) env->ReleaseStringUTFChars(pkg_name, pkg);
+        return;
+    }
     LOGD("executing magica %s (pkg %s)", path, pkg);
     fork_dont_care_and_exec_ksud(path, pkg);
     env->ReleaseStringUTFChars(ksud_path, path);

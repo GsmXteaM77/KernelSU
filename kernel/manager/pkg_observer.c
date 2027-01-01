@@ -111,6 +111,7 @@ static int watch_one_dir(struct watch_dir *wd)
     if (ret) {
         pr_err("Add mark failed for %s (%d)\n", wd->path, ret);
         path_put(&wd->kpath);
+        memset(&wd->kpath, 0, sizeof(wd->kpath));
         iput(wd->inode);
         wd->inode = NULL;
         return ret;
@@ -159,6 +160,8 @@ void __exit ksu_observer_exit(void)
 {
     unwatch_one_dir(&g_watch);
     // Wait for mark callbacks before module code is freed.
-    fsnotify_destroy_group(g);
+    if (!IS_ERR_OR_NULL(g))
+        fsnotify_destroy_group(g);
+    g = NULL;
     pr_info("observer exit done\n");
 }

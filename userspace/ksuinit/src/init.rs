@@ -130,7 +130,7 @@ fn load_module_from_path(path: &str) -> Result<()> {
     anyhow::ensure!(rustix::process::getpid().is_init(), "Invalid process");
     let buffer = std::fs::read(path).with_context(|| format!("Cannot read file {}", path))?;
     let params = std::fs::read("/ksu_config").unwrap_or_default();
-    let params = unsafe { CString::from_vec_unchecked(params) };
+    let params = CString::new(params).unwrap_or_default();
     log::info!("load kernelsu with params {params:?}");
     ksuinit::load_module(&buffer, &params)
 }

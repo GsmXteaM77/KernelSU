@@ -274,12 +274,17 @@ static uint32_t susfs_spoof_feature_id(int which) {
     switch (which) {
         case 0: return KSU_FEATURE_SUSFS_SPOOF_UNAME;
         case 1: return KSU_FEATURE_SUSFS_SPOOF_CMDLINE;
-        default: return KSU_FEATURE_SUSFS_AVC_SPOOF;
+        case 2: return KSU_FEATURE_SUSFS_AVC_SPOOF;
+        default: return 0;
     }
 }
 
 int set_susfs_spoof_enabled(int which, bool enabled) {
-    if (!set_feature(susfs_spoof_feature_id(which), enabled ? 1 : 0)) {
+    uint32_t feature_id = susfs_spoof_feature_id(which);
+    if (feature_id == 0) {
+        return -EINVAL;
+    }
+    if (!set_feature(feature_id, enabled ? 1 : 0)) {
         return -errno;
     }
     return 0;

@@ -3,6 +3,7 @@
 import argparse
 import os
 import platform
+import re
 import sys
 from pathlib import Path
 
@@ -27,7 +28,11 @@ def detect_ndk_root(cli_value: str | None) -> Path:
         candidates.append(sdk_root / "ndk-bundle")
         ndk_dir = sdk_root / "ndk"
         if ndk_dir.is_dir():
-            versions = sorted((path for path in ndk_dir.iterdir() if path.is_dir()), reverse=True)
+            versions = sorted(
+                (path for path in ndk_dir.iterdir() if path.is_dir()),
+                key=lambda p: tuple(int(n) for n in re.findall(r"\d+", p.name)) or (0,),
+                reverse=True,
+            )
             candidates.extend(versions)
 
     for candidate in candidates:
@@ -79,7 +84,9 @@ def resolve_host_tag(ndk_root: Path, cli_value: str | None) -> str:
 
 
 def toml_string(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\") + '"'
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    escaped = "".join(c if ord(c) >= 0x20 else f"\\u{ord(c):04X}" for c in escaped)
+    return '"' + escaped + '"'
 
 
 def render_config(ndk_root: Path, host_tag: str, api_level: int) -> str:

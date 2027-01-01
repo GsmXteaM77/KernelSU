@@ -378,6 +378,11 @@ install_module() {
   $BOOTMODE && MODDIRNAME=modules_update
   local MODULEROOT=$NVBASE/$MODDIRNAME
   MODID=`grep_prop id $TMPDIR/module.prop`
+  # Reject duplicate/invalid ids: grep_prop is first-wins while the Rust
+  # parser is last-wins, so an unvalidated first id could traverse paths.
+  if [ "$(grep -c '^id=' $TMPDIR/module.prop)" -ne 1 ] || ! echo "$MODID" | grep -Eq '^[a-zA-Z][a-zA-Z0-9._-]+$'; then
+    abort "! Invalid module id!"
+  fi
   MODNAME=`grep_prop name $TMPDIR/module.prop`
   MODAUTH=`grep_prop author $TMPDIR/module.prop`
   MODPATH=$MODULEROOT/$MODID

@@ -216,17 +216,18 @@ class Payload(private val channel: DataSourceChannel) {
         val manifestLenBuffer = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
         channel.read(manifestLenBuffer)
         manifestLenBuffer.flip()
-        val manifestLen = manifestLenBuffer.long.toInt()
-        if (manifestLen == 0) {
-            throw IOException("Invalid payload: manifest length is zero")
+        val manifestLenLong = manifestLenBuffer.long
+        if (manifestLenLong <= 0 || manifestLenLong > 64L * 1024 * 1024) {
+            throw IOException("Invalid payload: manifest length is invalid")
         }
+        val manifestLen = manifestLenLong.toInt()
 
         val manifestSigLenBuffer = ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN)
         channel.read(manifestSigLenBuffer)
         manifestSigLenBuffer.flip()
         val manifestSigLen = manifestSigLenBuffer.int
-        if (manifestSigLen == 0) {
-            throw IOException("Invalid payload: manifest signature length is zero")
+        if (manifestSigLen <= 0) {
+            throw IOException("Invalid payload: manifest signature length is invalid")
         }
 
         val manifestBuffer = ByteBuffer.allocate(manifestLen)
@@ -261,6 +262,9 @@ class Payload(private val channel: DataSourceChannel) {
             StandardOpenOption.TRUNCATE_EXISTING
         ).use { outChannel ->
             val size = partition.newPartitionInfo.size
+            if (size <= 0) {
+                throw IOException("Invalid payload: partition size is invalid")
+            }
             outChannel.write(ByteBuffer.allocate(1), size - 1)
 
             val count = partition.operationsCount
@@ -285,6 +289,12 @@ class Payload(private val channel: DataSourceChannel) {
             return
         }
 
+        if (operation.dataLength < 0 || operation.dataLength > 512L * 1024 * 1024) {
+            throw IOException("Invalid payload: operation data length is invalid")
+        }
+        if (operation.dstExtentsCount == 0) {
+            throw IOException("Invalid payload: operation has no dst extents")
+        }
         val dataBuffer = ByteBuffer.allocate(operation.dataLength.toInt())
         channel.read(dataBuffer, dataBase + operation.dataOffset)
         dataBuffer.flip()

@@ -133,6 +133,22 @@ internal suspend fun prepareWebView(
 
             // WebViewClient
             webView.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val url = request.url
+                    // Only the local WebUI origin may stay in this WebView:
+                    // the "ksu" root bridge is injected into every page/frame,
+                    // so external sites must never inherit it.
+                    if (url.scheme.equals("https", ignoreCase = true) &&
+                        url.host.equals(WEB_DOMAIN, ignoreCase = true)) {
+                        return false
+                    }
+                    if (url.scheme.equals("http", ignoreCase = true) ||
+                        url.scheme.equals("https", ignoreCase = true)) {
+                        WebViewInterface(webUIState).openExternal(url.toString())
+                    }
+                    return true
+                }
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     val url = request.url
 

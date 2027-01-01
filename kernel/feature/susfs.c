@@ -383,9 +383,10 @@ static int __nocfi my_inode_permission(struct inode *inode, int mask)
             return -ENOENT;
     }
 
-    if (callthru_inode_permission)
+    if (likely(callthru_inode_permission))
         return callthru_inode_permission(inode, mask);
-    return 0;
+    /* Fail closed until the original SELinux hook is resolved. */
+    return -EAGAIN;
 }
 
 static struct ksu_lsm_hook susfs_inode_permission_hook =

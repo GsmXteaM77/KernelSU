@@ -584,8 +584,8 @@ void ksu_load_allow_list()
     loff_t off = 0;
     ssize_t ret = 0;
     struct file *fp = NULL;
-    u32 magic;
-    u32 version;
+    u32 magic = 0;
+    u32 version = 0;
     size_t app_profile_size;
 
     // load allowlist now!
@@ -618,7 +618,7 @@ void ksu_load_allow_list()
     app_profile_size = version < KSU_APP_PROFILE_VER ? kAppProfileSizePreV4 : sizeof(struct app_profile);
 
     while (true) {
-        struct app_profile profile;
+        struct app_profile profile = {};
 
         ret = kernel_read(fp, &profile, app_profile_size, &off);
 

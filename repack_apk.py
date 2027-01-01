@@ -74,7 +74,9 @@ def merge_config(file_cfg: dict, args: argparse.Namespace) -> dict:
     return cfg
 
 
-def normalize_arch_values(values: Iterable[str]) -> List[str]:
+def normalize_arch_values(values) -> List[str]:
+    if isinstance(values, str):
+        values = [values]
     out: List[str] = []
     seen = set()
     for item in values:
@@ -161,7 +163,8 @@ def run_cmd(args: List[str], fail_msg: str) -> None:
     proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if proc.returncode != 0:
         output = proc.stdout.strip()
-        raise RuntimeError(f"{fail_msg}\nCommand: {' '.join(args)}\n{output}")
+        redacted = re.sub(r"pass:[^ ]+", "pass:***", " ".join(args))
+        raise RuntimeError(f"{fail_msg}\nCommand: {redacted}\n{output}")
 
 
 def find_latest_apk(app_build_type: str) -> Path:
@@ -389,6 +392,8 @@ def do_repack(args: argparse.Namespace) -> int:
         if apksigner is None:
             raise FileNotFoundError("apksigner not found in PATH or Android SDK build-tools")
 
+        os.environ["KSU_SIGN_KEYSTORE_PASSWORD"] = signing["keystore_pass"]
+        os.environ["KSU_SIGN_KEY_PASSWORD"] = signing["key_pass"]
         run_cmd(
             [
                 str(apksigner),
@@ -406,9 +411,9 @@ def do_repack(args: argparse.Namespace) -> int:
                 "--ks-key-alias",
                 signing["key_alias"],
                 "--ks-pass",
-                f"pass:{signing['keystore_pass']}",
+                "env:KSU_SIGN_KEYSTORE_PASSWORD",
                 "--key-pass",
-                f"pass:{signing['key_pass']}",
+                "env:KSU_SIGN_KEY_PASSWORD",
                 "--out",
                 str(signed_path),
                 str(aligned_path),

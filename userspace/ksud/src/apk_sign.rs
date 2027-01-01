@@ -36,14 +36,25 @@ pub fn get_apk_signature(apk: &str) -> Result<(u32, String)> {
     f.seek(SeekFrom::Current(12))?;
     // offset
     f.read_exact(&mut size4)?;
-    f.seek(SeekFrom::Start(u64::from(u32::from_le_bytes(size4)) - 0x18))?;
+    let cd_offset = u64::from(u32::from_le_bytes(size4));
+    f.seek(SeekFrom::Start(
+        cd_offset
+            .checked_sub(0x18)
+            .ok_or_else(|| anyhow::anyhow!("invalid central directory offset"))?,
+    ))?;
 
     f.read_exact(&mut size8)?;
     f.read_exact(&mut buffer)?;
 
     ensure!(&buffer == b"APK Sig Block 42", "Can not found sig block");
 
-    let pos = u64::from(u32::from_le_bytes(size4)) - (u64::from_le_bytes(size8) + 0x8);
+    let pos = cd_offset
+        .checked_sub(
+            u64::from_le_bytes(size8)
+                .checked_add(0x8)
+                .ok_or_else(|| anyhow::anyhow!("invalid signing block size"))?,
+        )
+        .ok_or_else(|| anyhow::anyhow!("invalid signing block offset"))?;
     f.seek(SeekFrom::Start(pos))?;
     f.read_exact(&mut size_of_block)?;
 
@@ -75,8 +86,11 @@ pub fn get_apk_signature(apk: &str) -> Result<(u32, String)> {
             v3_1_signing_exist = true;
         }
 
+        let seq_len = u64::from_le_bytes(size8);
+        ensure!(seq_len >= u64::from(offset), "invalid signing block entry");
         f.seek(SeekFrom::Current(
-            i64::from_le_bytes(size8) - i64::from(offset),
+            i64::try_from(seq_len - u64::from(offset))
+                .map_err(|_| anyhow::anyhow!("signing block entry too large"))?,
         ))?;
     }
 
@@ -107,6 +121,7 @@ fn calc_cert_sha256(
     *offset += 0x4 * 2;
 
     let cert_len = u32::from_le_bytes(*size4);
+    ensure!(cert_len <= 1024 * 1024, "certificate too large");
     let mut cert: Vec<u8> = vec![0; cert_len as usize];
     f.read_exact(&mut cert)?;
     *offset += cert_len;
