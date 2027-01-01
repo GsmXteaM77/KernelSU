@@ -144,7 +144,7 @@ internal suspend fun prepareWebView(
                     }
                     if (url.scheme.equals("http", ignoreCase = true) ||
                         url.scheme.equals("https", ignoreCase = true)) {
-                        WebViewInterface(webUIState).openExternal(url.toString())
+                        WebUIDownloadInterface(webUIState).openExternal(url.toString())
                     }
                     return true
                 }
